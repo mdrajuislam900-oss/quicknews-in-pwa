@@ -40,7 +40,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -66,6 +65,7 @@ import com.example.data.model.StoryStatDoc
 import com.example.data.model.UiState
 import com.example.data.remote.AdminAnalyticsRepository
 import com.example.ui.auth.signOut
+import com.example.ui.theme.EmblemBgEdge
 import com.example.ui.utils.openExternalUrl
 import com.example.ui.utils.sendContactEmail
 import com.example.ui.utils.shareToWhatsApp
@@ -158,16 +158,22 @@ fun AdminConsoleHost(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            AsyncImage(
-                                model = R.drawable.ic_quicknews_logo,
-                                contentDescription = "QuickNews IN logo",
-                                placeholder = logoPreview,
-                                error = logoPreview,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                            )
+                            Surface(
+                                color = EmblemBgEdge,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                AsyncImage(
+                                    model = R.drawable.ic_quicknews_logo,
+                                    contentDescription = "QuickNews IN logo",
+                                    placeholder = logoPreview,
+                                    error = logoPreview,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(4.dp)
+                                )
+                            }
                             Spacer(Modifier.width(10.dp))
                             Column {
                                 Text(
@@ -248,8 +254,17 @@ fun AdminConsoleHost(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(8.dp))
+                        val cleanEmail = userEmail.trim()
+                        val matchesOwnerEmail = cleanEmail.equals(
+                            AdminAnalyticsRepository.ADMIN_EMAIL.trim(),
+                            ignoreCase = true
+                        )
                         Text(
-                            text = "Signed in as $userEmail. This private console is restricted exclusively to ${AdminAnalyticsRepository.ADMIN_EMAIL} ($OWNER_NAME).",
+                            text = if (matchesOwnerEmail) {
+                                "Signed in as $cleanEmail, but Google did not return a verified email claim or Firestore denied admin access. Verify your Google account email and try signing in again."
+                            } else {
+                                "Signed in as ${cleanEmail.ifBlank { "unknown account" }}. This private console is restricted exclusively to ${AdminAnalyticsRepository.ADMIN_EMAIL} ($OWNER_NAME)."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center

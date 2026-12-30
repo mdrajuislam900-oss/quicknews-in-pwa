@@ -38,3 +38,10 @@ val CategoryWbColor = Color(0xFFF59E0B)
 val CategoryJobsColor = Color(0xFF10B981)
 val CategoryIndiaColor = Color(0xFF3B82F6)
 val CategoryGlobalColor = Color(0xFFA855F7)
+
+// QuickNews IN Emblem Brand Tokens
+val BrandOrange = Color(0xFFFF6D00)
+val BrandAmber = Color(0xFFFF9100)
+val BrandCrimson = Color(0xFFD32F2F)
+val EmblemBgCenter = Color(0xFF2B1D14)
+val EmblemBgEdge = Color(0xFF161618)

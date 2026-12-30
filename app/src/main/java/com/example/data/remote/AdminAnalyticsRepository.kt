@@ -41,7 +41,7 @@ class AdminAnalyticsRepository(
 
     fun isCurrentUserBootstrappedAdmin(): Boolean {
         val user = auth.currentUser ?: return false
-        return user.email.equals(ADMIN_EMAIL, ignoreCase = true) && user.isEmailVerified
+        return user.email?.trim().equals(ADMIN_EMAIL.trim(), ignoreCase = true) && user.isEmailVerified
     }
 
     suspend fun checkAdminAccess(): Boolean {

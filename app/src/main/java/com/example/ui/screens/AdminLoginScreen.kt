@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
@@ -38,11 +39,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -57,14 +62,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.remote.AdminAnalyticsRepository
 import com.example.ui.auth.GoogleSignInButton
 import com.example.ui.theme.AnalyticsMonoFont
+import com.example.ui.theme.BrandAmber
+import com.example.ui.theme.BrandCrimson
+import com.example.ui.theme.BrandOrange
+import com.example.ui.theme.EmblemBgCenter
+import com.example.ui.theme.EmblemBgEdge
 import com.example.ui.utils.openExternalUrl
 
 const val OWNER_NAME = "Raju Islam"
@@ -80,11 +95,18 @@ fun AdminLoginScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
     var authError by remember { mutableStateOf<String?>(null) }
+    var authErrorSeq by remember { mutableStateOf(0) }
     var showRecoverySheet by remember { mutableStateOf(false) }
     val logoPreview = if (LocalInspectionMode.current) {
         painterResource(R.drawable.ic_quicknews_logo)
     } else null
+
+    LaunchedEffect(authErrorSeq) {
+        val msg = authError ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+    }
 
     Box(
         modifier = modifier
@@ -92,15 +114,15 @@ fun AdminLoginScreen(
             .background(MaterialTheme.colorScheme.background)
             .testTag("admin_login_screen")
     ) {
-        // Subtle atmospheric radial spotlight behind logo
+        // Subtle atmospheric radial spotlight behind emblem
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(340.dp)
+                .height(380.dp)
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            Color(0xFFFF6D00).copy(alpha = if (isDarkTheme) 0.22f else 0.12f),
+                            BrandOrange.copy(alpha = if (isDarkTheme) 0.24f else 0.14f),
                             MaterialTheme.colorScheme.primary.copy(alpha = if (isDarkTheme) 0.08f else 0.04f),
                             Color.Transparent
                         )
@@ -126,27 +148,102 @@ fun AdminLoginScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 32.dp),
+                .padding(horizontal = 24.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                shadowElevation = 10.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                color = Color(0xFF161616)
+            // Large, sharp, high-contrast QN emblem container with subtle orange/crimson glow
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .width(172.dp)
+                    .height(114.dp)
+                    .shadow(
+                        elevation = 20.dp,
+                        shape = RoundedCornerShape(28.dp),
+                        ambientColor = BrandOrange.copy(alpha = 0.55f),
+                        spotColor = BrandOrange.copy(alpha = 0.65f)
+                    )
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(EmblemBgCenter, EmblemBgEdge)
+                        )
+                    )
             ) {
-                AsyncImage(
-                    model = R.drawable.ic_quicknews_logo,
-                    contentDescription = "QuickNews IN logo",
-                    placeholder = logoPreview,
-                    error = logoPreview,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(116.dp)
-                )
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = Color.Transparent,
+                    border = BorderStroke(
+                        width = 1.5.dp,
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                BrandAmber.copy(alpha = 0.72f),
+                                BrandOrange.copy(alpha = 0.35f),
+                                BrandCrimson.copy(alpha = 0.55f)
+                            )
+                        )
+                    ),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    AsyncImage(
+                        model = R.drawable.ic_quicknews_logo,
+                        contentDescription = "QuickNews IN emblem",
+                        placeholder = logoPreview,
+                        error = logoPreview,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
             }
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(18.dp))
+
+            // Crisp editorial QuickNews IN wordmark (no tiny unreadable tagline)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = BrandOrange, fontWeight = FontWeight.ExtraBold)) {
+                            append("Quick")
+                        }
+                        withStyle(
+                            SpanStyle(
+                                color = MaterialTheme.colorScheme.onBackground,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        ) {
+                            append("News")
+                        }
+                    },
+                    style = MaterialTheme.typography.headlineLarge.copy(
+                        fontSize = 32.sp,
+                        letterSpacing = (-0.5).sp
+                    )
+                )
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    color = BrandCrimson,
+                    shape = RoundedCornerShape(8.dp),
+                    shadowElevation = 4.dp
+                ) {
+                    Text(
+                        text = "IN",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 18.sp,
+                        letterSpacing = 0.6.sp,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
 
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -164,30 +261,22 @@ fun AdminLoginScreen(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "PRIVATE OWNER CONSOLE",
+                        text = "PRIVATE ADMIN CONSOLE",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
-
+            Spacer(Modifier.height(6.dp))
             Text(
-                text = "QuickNews IN Admin",
-                style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Authorized analytics, newsroom feed & AdSense management",
+                text = "Analytics, live newsroom feed & AdSense management",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(22.dp))
 
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -236,23 +325,49 @@ fun AdminLoginScreen(
                             authError = null
                             onAuthSuccess()
                         },
-                        onAuthError = { msg -> authError = msg }
+                        onAuthError = { msg ->
+                            authError = msg
+                            authErrorSeq += 1
+                        }
                     )
 
                     if (authError != null) {
                         Spacer(Modifier.height(12.dp))
                         Surface(
                             color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("google_sign_in_error_banner")
                         ) {
-                            Text(
-                                text = authError.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(10.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = "Sign-in error",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier
+                                        .padding(top = 1.dp)
+                                        .size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = "Google Sign-In Issue",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = authError.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -298,6 +413,13 @@ fun AdminLoginScreen(
                 )
             }
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        )
     }
 
     if (showRecoverySheet) {
