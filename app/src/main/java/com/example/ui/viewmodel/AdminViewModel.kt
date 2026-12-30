@@ -83,11 +83,12 @@ class AdminViewModel(
                 .catch { error ->
                     val root = unwrapFirestoreOrThrow(error)
                     Log.w(TAG, "Error observing ads config", root)
+                    val detail = adminRepo.formatDiagnosticError(root, "Ads stream")
+                    _cloudStatusNotice.value = detail
                     if (AdminAnalyticsRepository.isOfflineException(root)) {
-                        _cloudStatusNotice.value = OFFLINE_NOTICE
                         adminRepo.triggerEnableNetwork()
                     }
-                    emit(UiState.Error(root.message ?: "Failed to load AdSense settings"))
+                    emit(UiState.Error(detail))
                 }
                 .collect { _adsConfigState.value = it }
         }
@@ -101,11 +102,12 @@ class AdminViewModel(
                 .catch { error ->
                     val root = unwrapFirestoreOrThrow(error)
                     Log.w(TAG, "Error observing daily analytics", root)
+                    val detail = adminRepo.formatDiagnosticError(root, "Analytics stream")
+                    _cloudStatusNotice.value = detail
                     if (AdminAnalyticsRepository.isOfflineException(root)) {
-                        _cloudStatusNotice.value = OFFLINE_NOTICE
                         adminRepo.triggerEnableNetwork()
                     }
-                    emit(UiState.Error(root.message ?: "Failed to load traffic analytics"))
+                    emit(UiState.Error(detail))
                 }
                 .collect { _dailyAnalyticsState.value = it }
         }
@@ -119,11 +121,12 @@ class AdminViewModel(
                 .catch { error ->
                     val root = unwrapFirestoreOrThrow(error)
                     Log.w(TAG, "Error observing top stories", root)
+                    val detail = adminRepo.formatDiagnosticError(root, "Stories stream")
+                    _cloudStatusNotice.value = detail
                     if (AdminAnalyticsRepository.isOfflineException(root)) {
-                        _cloudStatusNotice.value = OFFLINE_NOTICE
                         adminRepo.triggerEnableNetwork()
                     }
-                    emit(UiState.Error(root.message ?: "Failed to load top stories"))
+                    emit(UiState.Error(detail))
                 }
                 .collect { _topStoriesState.value = it }
         }
@@ -133,14 +136,16 @@ class AdminViewModel(
     fun reconnectCloud() {
         viewModelScope.launch {
             _isSaving.value = true
-            val enabled = adminRepo.ensureNetworkEnabled()
-            if (enabled) {
+            val probe = adminRepo.probeServerConnection()
+            probe.onSuccess { okMsg ->
                 _cloudStatusNotice.value = null
-                _statusMessage.value = "Firestore network re-enabled. Refreshing live data…"
+                _statusMessage.value = okMsg
                 observeAdminStreams()
-            } else {
-                _cloudStatusNotice.value = OFFLINE_NOTICE
-                _statusMessage.value = "Could not reach Cloud Firestore yet. Keeping local cache active."
+            }.onFailure { err ->
+                val detail = err.message?.takeIf { it.isNotBlank() }
+                    ?: adminRepo.formatDiagnosticError(err, "Reconnect failed")
+                _cloudStatusNotice.value = detail
+                _statusMessage.value = detail
             }
             _isSaving.value = false
         }
@@ -170,12 +175,15 @@ class AdminViewModel(
                     }
 
                     is SyncOutcome.QueuedOffline -> {
-                        _cloudStatusNotice.value = OFFLINE_NOTICE
+                        _cloudStatusNotice.value = outcome.message
                         _statusMessage.value = outcome.message
                     }
                 }
             }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "Could not save AdSense settings."
+                val detail = err.message?.takeIf { it.isNotBlank() }
+                    ?: adminRepo.formatDiagnosticError(err, "Save AdSense failed")
+                _cloudStatusNotice.value = detail
+                _statusMessage.value = detail
             }
             _isSaving.value = false
         }
@@ -210,12 +218,15 @@ class AdminViewModel(
                     }
 
                     is SyncOutcome.QueuedOffline -> {
-                        _cloudStatusNotice.value = OFFLINE_NOTICE
+                        _cloudStatusNotice.value = outcome.message
                         _statusMessage.value = outcome.message
                     }
                 }
             }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "Failed to update daily metrics."
+                val detail = err.message?.takeIf { it.isNotBlank() }
+                    ?: adminRepo.formatDiagnosticError(err, "Update Stats failed")
+                _cloudStatusNotice.value = detail
+                _statusMessage.value = detail
             }
             _isSaving.value = false
         }
@@ -238,8 +249,11 @@ class AdminViewModel(
                 )
                 result.onSuccess { outcome ->
                     if (outcome is SyncOutcome.QueuedOffline) {
-                        _cloudStatusNotice.value = OFFLINE_NOTICE
+                        _cloudStatusNotice.value = outcome.message
                     }
+                }.onFailure { err ->
+                    _cloudStatusNotice.value = err.message?.takeIf { it.isNotBlank() }
+                        ?: adminRepo.formatDiagnosticError(err, "Record story failed")
                 }
             }
         }
@@ -257,17 +271,15 @@ class AdminViewModel(
                     }
 
                     is SyncOutcome.QueuedOffline -> {
-                        _cloudStatusNotice.value = OFFLINE_NOTICE
+                        _cloudStatusNotice.value = outcome.message
                         _statusMessage.value = outcome.message
                     }
                 }
             }.onFailure { err ->
-                if (AdminAnalyticsRepository.isOfflineException(err)) {
-                    _cloudStatusNotice.value = OFFLINE_NOTICE
-                    _statusMessage.value = "Cloud Firestore is currently offline. Re-enabled network; retry when connected."
-                } else {
-                    _statusMessage.value = err.localizedMessage ?: "Sync failed. Check connection or permissions."
-                }
+                val detail = err.message?.takeIf { it.isNotBlank() }
+                    ?: adminRepo.formatDiagnosticError(err, "Sync Cloud failed")
+                _cloudStatusNotice.value = detail
+                _statusMessage.value = detail
             }
             _isSaving.value = false
         }
@@ -287,7 +299,5 @@ class AdminViewModel(
 
     private companion object {
         const val TAG = "AdminViewModel"
-        const val OFFLINE_NOTICE =
-            "Cloud Firestore is offline or unreachable right now. Showing local data and queuing updates automatically."
     }
 }

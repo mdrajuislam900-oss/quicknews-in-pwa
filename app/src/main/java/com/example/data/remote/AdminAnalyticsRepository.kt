@@ -33,6 +33,11 @@ sealed interface SyncOutcome {
     data class QueuedOffline(val message: String) : SyncOutcome
 }
 
+private data class ReadResult(
+    val snapshot: DocumentSnapshot?,
+    val diagnosticError: String? = null
+)
+
 class AdminAnalyticsRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
@@ -46,12 +51,66 @@ class AdminAnalyticsRepository(
             ?: throw IllegalStateException("Please sign in with Google before accessing Firestore.")
     }
 
+    fun currentConnectionContext(): String {
+        val projectId = FirestoreProvider.getProjectId(db)
+        val databaseId = FirestoreProvider.getDatabaseId(db)
+        val user = auth.currentUser
+        val authDesc = if (user == null) {
+            "signed-out"
+        } else {
+            "${user.email?.trim().orEmpty().ifBlank { user.uid }} (verified=${user.isEmailVerified})"
+        }
+        return "project=$projectId | db=$databaseId | auth=$authDesc"
+    }
+
+    fun formatDiagnosticError(error: Throwable, actionLabel: String): String {
+        val root = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+            ?: error
+        val codeLabel = (root as? FirebaseFirestoreException)?.code?.name
+            ?: root.javaClass.simpleName
+        val rawMessage = root.message?.trim().orEmpty().ifBlank { "No error message returned" }
+        return "$actionLabel [$codeLabel]: $rawMessage | ${currentConnectionContext()}"
+    }
+
     fun triggerEnableNetwork() {
         FirestoreProvider.triggerEnableNetwork(db)
     }
 
-    suspend fun ensureNetworkEnabled(timeoutMs: Long = ENABLE_NETWORK_TIMEOUT_MS): Boolean {
+    suspend fun ensureNetworkEnabled(timeoutMs: Long = ENABLE_NETWORK_TIMEOUT_MS): NetworkEnableResult {
         return FirestoreProvider.ensureNetworkEnabled(db, timeoutMs)
+    }
+
+    /**
+     * Performs a real Source.SERVER probe so Reconnect exposes the exact Firestore/Auth
+     * error code, message, project ID, database ID, and auth verification claim.
+     */
+    suspend fun probeServerConnection(): Result<String> {
+        val path = "$COLLECTION_SITE_CONFIG/$DOC_ADS_SETTINGS"
+        return try {
+            requireUserId()
+            val netResult = ensureNetworkEnabled()
+            val docRef = db.collection(COLLECTION_SITE_CONFIG).document(DOC_ADS_SETTINGS)
+            val probeSnap = withTimeoutOrNull(READ_TIMEOUT_MS) {
+                docRef.get(Source.SERVER).await()
+            }
+            if (probeSnap != null) {
+                val status = if (probeSnap.exists()) "found $path" else "reached server ($path empty)"
+                Result.success("Connected ($status) | ${currentConnectionContext()}")
+            } else {
+                val reason = netResult.detail ?: "Server read timed out after ${READ_TIMEOUT_MS}ms"
+                val detail = "Reconnect [DEADLINE_EXCEEDED]: $reason | ${currentConnectionContext()}"
+                Log.w(TAG, detail)
+                Result.failure(IllegalStateException(detail))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            val detail = formatDiagnosticError(e, "Reconnect failed")
+            Result.failure(IllegalStateException(detail, e))
+        }
     }
 
     fun isCurrentUserBootstrappedAdmin(): Boolean {
@@ -68,11 +127,11 @@ class AdminAnalyticsRepository(
         ensureNetworkEnabled()
         val path = "$COLLECTION_ADMINS/${user.uid}"
         return try {
-            val snap = getDocumentOrCache(
+            val read = getDocumentOrCache(
                 docRef = db.collection(COLLECTION_ADMINS).document(user.uid),
                 path = path
             )
-            snap?.exists() == true
+            read.snapshot?.exists() == true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -167,9 +226,10 @@ class AdminAnalyticsRepository(
             val uid = requireUserId()
             val cleanClientId = adsenseClientId.trim()
             require(cleanClientId.length <= 64) { "AdSense Client ID must be 64 characters or fewer." }
-            val networkReady = ensureNetworkEnabled()
+            val netResult = ensureNetworkEnabled()
             val docRef = db.collection(COLLECTION_SITE_CONFIG).document(DOC_ADS_SETTINGS)
-            val existing = getDocumentOrCache(docRef, path)
+            val read = getDocumentOrCache(docRef, path)
+            val existing = read.snapshot
             val task = if (existing != null && existing.exists()) {
                 docRef.update(
                     mapOf(
@@ -190,17 +250,19 @@ class AdminAnalyticsRepository(
                     )
                 )
             }
+            val reason = read.diagnosticError ?: netResult.detail
             val outcome = awaitWriteWithOfflineFallback(
                 task = task,
-                networkInitiallyReady = networkReady && existing != null,
-                offlineMessage = "AdSense settings saved locally — queued to sync when Cloud Firestore is online."
+                actionLabel = "Save AdSense",
+                networkInitiallyReady = netResult.enabled && existing != null && read.diagnosticError == null,
+                initialDiagnostic = reason
             )
             Result.success(outcome)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
+            Result.failure(IllegalStateException(formatDiagnosticError(e, "Save AdSense failed"), e))
         }
     }
 
@@ -209,12 +271,17 @@ class AdminAnalyticsRepository(
         val dailyPath = "$COLLECTION_ANALYTICS_DAILY/$dateKey"
         return try {
             val uid = requireUserId()
-            val networkReady = ensureNetworkEnabled()
-            var anyQueuedOffline = !networkReady
+            val netResult = ensureNetworkEnabled()
+            var lastDiagnostic: String? = netResult.detail
+            var anyQueuedOffline = !netResult.enabled
 
             val dailyRef = db.collection(COLLECTION_ANALYTICS_DAILY).document(dateKey)
-            val existingDaily = getDocumentOrCache(dailyRef, dailyPath)
-            if (existingDaily == null) {
+            val dailyRead = getDocumentOrCache(dailyRef, dailyPath)
+            val existingDaily = dailyRead.snapshot
+            if (dailyRead.diagnosticError != null) {
+                lastDiagnostic = dailyRead.diagnosticError
+                anyQueuedOffline = true
+            } else if (existingDaily == null) {
                 anyQueuedOffline = true
             }
 
@@ -259,11 +326,13 @@ class AdminAnalyticsRepository(
 
             val dailyOutcome = awaitWriteWithOfflineFallback(
                 task = dailyTask,
-                networkInitiallyReady = networkReady && existingDaily != null,
-                offlineMessage = "Saved offline — queued to sync automatically when Cloud Firestore reconnects."
+                actionLabel = "Sync $dailyPath",
+                networkInitiallyReady = netResult.enabled && existingDaily != null && dailyRead.diagnosticError == null,
+                initialDiagnostic = lastDiagnostic
             )
             if (dailyOutcome is SyncOutcome.QueuedOffline) {
                 anyQueuedOffline = true
+                lastDiagnostic = dailyOutcome.message
             }
 
             // Sync top 10 clicked stories
@@ -272,8 +341,12 @@ class AdminAnalyticsRepository(
                 if (safeKey.isBlank()) continue
                 val storyPath = "$COLLECTION_STORY_STATS/$safeKey"
                 val storyRef = db.collection(COLLECTION_STORY_STATS).document(safeKey)
-                val existingStory = getDocumentOrCache(storyRef, storyPath)
-                if (existingStory == null) {
+                val storyRead = getDocumentOrCache(storyRef, storyPath)
+                val existingStory = storyRead.snapshot
+                if (storyRead.diagnosticError != null) {
+                    lastDiagnostic = storyRead.diagnosticError
+                    anyQueuedOffline = true
+                } else if (existingStory == null) {
                     anyQueuedOffline = true
                 }
 
@@ -309,20 +382,20 @@ class AdminAnalyticsRepository(
 
                 val storyOutcome = awaitWriteWithOfflineFallback(
                     task = storyTask,
-                    networkInitiallyReady = networkReady && existingStory != null,
-                    offlineMessage = "Saved offline — queued to sync automatically when Cloud Firestore reconnects."
+                    actionLabel = "Sync $storyPath",
+                    networkInitiallyReady = netResult.enabled && existingStory != null && storyRead.diagnosticError == null,
+                    initialDiagnostic = storyRead.diagnosticError ?: netResult.detail
                 )
                 if (storyOutcome is SyncOutcome.QueuedOffline) {
                     anyQueuedOffline = true
+                    lastDiagnostic = storyOutcome.message
                 }
             }
 
             if (anyQueuedOffline) {
-                Result.success(
-                    SyncOutcome.QueuedOffline(
-                        "Cloud Firestore is currently unreachable. Updates are queued locally and will auto-sync once connected."
-                    )
-                )
+                val msg = lastDiagnostic?.takeIf { it.isNotBlank() }
+                    ?: "Sync queued locally (no server ACK) | ${currentConnectionContext()}"
+                Result.success(SyncOutcome.QueuedOffline(msg))
             } else {
                 Result.success(SyncOutcome.Synced)
             }
@@ -330,7 +403,7 @@ class AdminAnalyticsRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, dailyPath)
-            Result.failure(e)
+            Result.failure(IllegalStateException(formatDiagnosticError(e, "Sync Cloud failed"), e))
         }
     }
 
@@ -355,9 +428,10 @@ class AdminAnalyticsRepository(
             val safeIndia = indiaViews.coerceAtLeast(0L)
             val safeGlobal = globalViews.coerceAtLeast(0L)
 
-            val networkReady = ensureNetworkEnabled()
+            val netResult = ensureNetworkEnabled()
             val docRef = db.collection(COLLECTION_ANALYTICS_DAILY).document(dateKey)
-            val existing = getDocumentOrCache(docRef, dailyPath)
+            val read = getDocumentOrCache(docRef, dailyPath)
+            val existing = read.snapshot
             val task = if (existing != null && existing.exists()) {
                 docRef.update(
                     mapOf(
@@ -391,15 +465,16 @@ class AdminAnalyticsRepository(
             }
             val outcome = awaitWriteWithOfflineFallback(
                 task = task,
-                networkInitiallyReady = networkReady && existing != null,
-                offlineMessage = "Stats saved locally for $dateKey — queued to sync when Cloud Firestore is online."
+                actionLabel = "Save $dailyPath",
+                networkInitiallyReady = netResult.enabled && existing != null && read.diagnosticError == null,
+                initialDiagnostic = read.diagnosticError ?: netResult.detail
             )
             Result.success(outcome)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, dailyPath)
-            Result.failure(e)
+            Result.failure(IllegalStateException(formatDiagnosticError(e, "Update Stats failed"), e))
         }
     }
 
@@ -417,7 +492,8 @@ class AdminAnalyticsRepository(
             val uid = requireUserId()
             triggerEnableNetwork()
             val storyRef = db.collection(COLLECTION_STORY_STATS).document(safeKey)
-            val existing = getDocumentOrCache(storyRef, path)
+            val read = getDocumentOrCache(storyRef, path)
+            val existing = read.snapshot
             val task = if (existing != null && existing.exists()) {
                 val views = (existing.getLong("views") ?: 0L) + if (isShare) 0L else 1L
                 val shares = (existing.getLong("shares") ?: 0L) + if (isShare) 1L else 0L
@@ -449,43 +525,46 @@ class AdminAnalyticsRepository(
             }
             val outcome = awaitWriteWithOfflineFallback(
                 task = task,
-                networkInitiallyReady = existing != null,
-                offlineMessage = "Story activity queued offline and will sync when connected."
+                actionLabel = "Record $path",
+                networkInitiallyReady = existing != null && read.diagnosticError == null,
+                initialDiagnostic = read.diagnosticError
             )
             Result.success(outcome)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
+            Result.failure(IllegalStateException(formatDiagnosticError(e, "Record story failed"), e))
         }
     }
 
     /**
      * Reads from Source.DEFAULT with a short timeout; if the client is offline or
-     * unreachable on initial fetch, gracefully falls back to Source.CACHE and
-     * returns null when uncached instead of throwing an offline failure.
+     * unreachable on initial fetch, gracefully falls back to Source.CACHE while
+     * preserving the exact Firestore error code/message for on-screen diagnostics.
      */
     private suspend fun getDocumentOrCache(
         docRef: DocumentReference,
         path: String
-    ): DocumentSnapshot? {
+    ): ReadResult {
         return try {
             val result = withTimeoutOrNull(READ_TIMEOUT_MS) {
                 docRef.get(Source.DEFAULT).await()
             }
             if (result != null) {
-                result
+                ReadResult(snapshot = result, diagnosticError = null)
             } else {
-                Log.w(TAG, "Read timed out for $path; checking local Firestore cache.")
-                readFromCacheOrNull(docRef, path)
+                val diag = "get($path) [DEADLINE_EXCEEDED]: Timed out after ${READ_TIMEOUT_MS}ms | ${currentConnectionContext()}"
+                Log.w(TAG, diag)
+                ReadResult(snapshot = readFromCacheOrNull(docRef, path), diagnosticError = diag)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (isOfflineException(e)) {
-                Log.w(TAG, "Firestore offline during get($path): ${e.message}. Falling back to cache.")
-                readFromCacheOrNull(docRef, path)
+                val diag = formatDiagnosticError(e, "get($path)")
+                Log.w(TAG, diag, e)
+                ReadResult(snapshot = readFromCacheOrNull(docRef, path), diagnosticError = diag)
             } else {
                 throw e
             }
@@ -508,13 +587,13 @@ class AdminAnalyticsRepository(
 
     /**
      * Awaits server ACK for a bounded duration so writes never hang indefinitely
-     * when offline. Firestore automatically keeps pending writes in persistent
-     * cache and flushes them as soon as the network is back.
+     * when offline, while surfacing the real Firestore error code/message.
      */
     private suspend fun awaitWriteWithOfflineFallback(
         task: Task<Void>,
+        actionLabel: String,
         networkInitiallyReady: Boolean,
-        offlineMessage: String
+        initialDiagnostic: String?
     ): SyncOutcome {
         val ackTimeout = if (networkInitiallyReady) WRITE_ACK_TIMEOUT_MS else OFFLINE_WRITE_WAIT_MS
         return try {
@@ -525,15 +604,18 @@ class AdminAnalyticsRepository(
             if (acked == true) {
                 SyncOutcome.Synced
             } else {
-                Log.w(TAG, "Write queued locally (ACK pending beyond ${ackTimeout}ms).")
-                SyncOutcome.QueuedOffline(offlineMessage)
+                val detail = initialDiagnostic?.takeIf { it.isNotBlank() }
+                    ?: "$actionLabel [DEADLINE_EXCEEDED]: Write queued locally — no server ACK within ${ackTimeout}ms | ${currentConnectionContext()}"
+                Log.w(TAG, detail)
+                SyncOutcome.QueuedOffline(detail)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (isOfflineException(e)) {
-                Log.w(TAG, "Write deferred while offline: ${e.message}")
-                SyncOutcome.QueuedOffline(offlineMessage)
+                val detail = formatDiagnosticError(e, "$actionLabel queued offline")
+                Log.w(TAG, detail, e)
+                SyncOutcome.QueuedOffline(detail)
             } else {
                 throw e
             }
@@ -561,7 +643,7 @@ class AdminAnalyticsRepository(
         private const val ENABLE_NETWORK_TIMEOUT_MS = 6_000L
         private const val READ_TIMEOUT_MS = 7_500L
         private const val WRITE_ACK_TIMEOUT_MS = 9_000L
-        private const val OFFLINE_WRITE_WAIT_MS = 1_500L
+        private const val OFFLINE_WRITE_WAIT_MS = 2_000L
 
         const val ADMIN_EMAIL = "mdrajuislam900@gmail.com"
         const val COLLECTION_ADMINS = "admins"
@@ -575,17 +657,25 @@ class AdminAnalyticsRepository(
                 .filterIsInstance<FirebaseFirestoreException>()
                 .firstOrNull()
             if (root != null) {
-                if (root.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
-                    root.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
-                ) {
-                    return true
+                return when (root.code) {
+                    FirebaseFirestoreException.Code.UNAVAILABLE,
+                    FirebaseFirestoreException.Code.DEADLINE_EXCEEDED -> true
+                    FirebaseFirestoreException.Code.PERMISSION_DENIED,
+                    FirebaseFirestoreException.Code.UNAUTHENTICATED,
+                    FirebaseFirestoreException.Code.NOT_FOUND,
+                    FirebaseFirestoreException.Code.INVALID_ARGUMENT,
+                    FirebaseFirestoreException.Code.FAILED_PRECONDITION,
+                    FirebaseFirestoreException.Code.ALREADY_EXISTS,
+                    FirebaseFirestoreException.Code.ABORTED,
+                    FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED -> false
+                    else -> {
+                        val msg = root.message.orEmpty().lowercase()
+                        msg.contains("client is offline") || msg.contains("offline")
+                    }
                 }
             }
-            val msg = (root?.message ?: error.message).orEmpty().lowercase()
-            return msg.contains("client is offline") ||
-                msg.contains("offline") ||
-                msg.contains("unavailable") ||
-                msg.contains("failed to get document")
+            val msg = error.message.orEmpty().lowercase()
+            return msg.contains("client is offline") || msg.contains("unavailable")
         }
     }
 }

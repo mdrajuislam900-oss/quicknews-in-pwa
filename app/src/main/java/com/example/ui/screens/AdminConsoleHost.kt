@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -132,7 +134,11 @@ fun AdminConsoleHost(
 
     LaunchedEffect(statusMessage) {
         val msg = statusMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(msg)
+        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        snackbarHostState.showSnackbar(
+            message = msg,
+            duration = SnackbarDuration.Long
+        )
         adminViewModel.clearStatusMessage()
     }
 

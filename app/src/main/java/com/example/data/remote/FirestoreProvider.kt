@@ -6,12 +6,18 @@ import android.net.NetworkCapabilities
 import android.util.Log
 import com.example.R
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.persistentCacheSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
+
+data class NetworkEnableResult(
+    val enabled: Boolean,
+    val detail: String? = null
+)
 
 /**
  * Provides a consistently configured FirebaseFirestore instance bound to
@@ -54,10 +60,9 @@ object FirestoreProvider {
                 // Settings can only be applied before the first Firestore operation.
                 Log.w(TAG, "Firestore settings already initialized for $databaseId: ${e.message}")
             }
-            // Kick off network enable immediately so Firestore doesn't stall in offline mode.
             instance.enableNetwork()
                 .addOnSuccessListener {
-                    Log.i(TAG, "Firestore network enabled for database='$databaseId'")
+                    Log.i(TAG, "Firestore network enabled for project='${getProjectId(instance)}', database='$databaseId'")
                 }
                 .addOnFailureListener { e ->
                     Log.w(TAG, "Initial enableNetwork() warning for database='$databaseId': ${e.message}")
@@ -69,10 +74,14 @@ object FirestoreProvider {
         }
     }
 
-    /**
-     * Fires enableNetwork() non-blockingly so live listeners can immediately
-     * reconnect after an offline state or app resume.
-     */
+    fun getProjectId(db: FirebaseFirestore): String {
+        return db.app.options.projectId?.takeIf { it.isNotBlank() } ?: "unknown-project"
+    }
+
+    fun getDatabaseId(db: FirebaseFirestore): String {
+        return cachedDatabaseId?.takeIf { it.isNotBlank() } ?: "unknown-db"
+    }
+
     fun triggerEnableNetwork(db: FirebaseFirestore) {
         try {
             db.enableNetwork()
@@ -84,30 +93,29 @@ object FirestoreProvider {
         }
     }
 
-    /**
-     * Explicitly enables Firestore networking with a bounded timeout so UI
-     * actions never hang indefinitely on flaky connections.
-     */
     suspend fun ensureNetworkEnabled(
         db: FirebaseFirestore,
         timeoutMs: Long = ENABLE_NETWORK_TIMEOUT_MS
-    ): Boolean {
+    ): NetworkEnableResult {
         return try {
             val completed = withTimeoutOrNull(timeoutMs) {
                 db.enableNetwork().await()
                 true
             }
             if (completed == true) {
-                true
+                NetworkEnableResult(enabled = true)
             } else {
-                Log.w(TAG, "enableNetwork() timed out after ${timeoutMs}ms; continuing with offline cache")
-                false
+                val msg = "enableNetwork() timed out after ${timeoutMs}ms"
+                Log.w(TAG, msg)
+                NetworkEnableResult(enabled = false, detail = msg)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "enableNetwork() threw ${e.javaClass.simpleName}: ${e.message}")
-            false
+            val code = (e as? FirebaseFirestoreException)?.code?.name ?: e.javaClass.simpleName
+            val msg = "enableNetwork() failed [$code]: ${e.message ?: "No details"}"
+            Log.w(TAG, msg, e)
+            NetworkEnableResult(enabled = false, detail = msg)
         }
     }
 
