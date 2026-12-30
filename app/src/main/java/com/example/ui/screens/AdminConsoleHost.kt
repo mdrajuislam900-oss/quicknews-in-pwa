@@ -64,6 +64,7 @@ import com.example.data.model.SiteConfigDoc
 import com.example.data.model.StoryStatDoc
 import com.example.data.model.UiState
 import com.example.data.remote.AdminAnalyticsRepository
+import com.example.data.remote.FirestoreProvider
 import com.example.ui.auth.signOut
 import com.example.ui.theme.EmblemBgEdge
 import com.example.ui.utils.openExternalUrl
@@ -71,7 +72,6 @@ import com.example.ui.utils.sendContactEmail
 import com.example.ui.utils.shareToWhatsApp
 import com.example.ui.viewmodel.AdminViewModel
 import com.example.ui.viewmodel.NewsViewModel
-import com.google.firebase.firestore.FirebaseFirestore
 
 private enum class AdminTab(val label: String, val icon: ImageVector) {
     OVERVIEW("Overview", Icons.Rounded.Dashboard),
@@ -96,7 +96,7 @@ fun AdminConsoleHost(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                val db = FirestoreProvider.getDatabase(app)
                 AdminViewModel(
                     adminRepo = AdminAnalyticsRepository(db),
                     prefsRepo = LocalPrefsRepository(app),
@@ -117,6 +117,7 @@ fun AdminConsoleHost(
     val topStoriesState by adminViewModel.topStoriesState.collectAsStateWithLifecycle()
     val localAnalytics by adminViewModel.localAnalytics.collectAsStateWithLifecycle()
     val statusMessage by adminViewModel.statusMessage.collectAsStateWithLifecycle()
+    val cloudStatusNotice by adminViewModel.cloudStatusNotice.collectAsStateWithLifecycle()
     val isSaving by adminViewModel.isSaving.collectAsStateWithLifecycle()
 
     val selectedCategory by newsViewModel.selectedCategory.collectAsStateWithLifecycle()
@@ -292,6 +293,8 @@ fun AdminConsoleHost(
                             cloudStories = cloudStories,
                             localAnalytics = localAnalytics,
                             isSaving = isSaving,
+                            cloudStatusNotice = cloudStatusNotice,
+                            onReconnectCloud = adminViewModel::reconnectCloud,
                             onSyncNow = { adminViewModel.syncLocalStats(localAnalytics) },
                             onEditMetricsClick = { showEditMetrics = true }
                         )
