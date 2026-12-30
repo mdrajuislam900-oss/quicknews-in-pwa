@@ -262,6 +262,121 @@ class AdminAnalyticsRepository(
         }
     }
 
+    suspend fun saveManualDailyAnalytics(
+        dateKey: String,
+        totalViews: Long,
+        todayVisits: Long,
+        topNewsViews: Long,
+        wbViews: Long,
+        jobsViews: Long,
+        indiaViews: Long,
+        globalViews: Long
+    ): Result<Unit> {
+        val dailyPath = "$COLLECTION_ANALYTICS_DAILY/$dateKey"
+        return try {
+            val uid = requireUserId()
+            val safeTotal = totalViews.coerceAtLeast(0L)
+            val safeVisits = todayVisits.coerceAtLeast(0L)
+            val safeTop = topNewsViews.coerceAtLeast(0L)
+            val safeWb = wbViews.coerceAtLeast(0L)
+            val safeJobs = jobsViews.coerceAtLeast(0L)
+            val safeIndia = indiaViews.coerceAtLeast(0L)
+            val safeGlobal = globalViews.coerceAtLeast(0L)
+
+            val docRef = db.collection(COLLECTION_ANALYTICS_DAILY).document(dateKey)
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(
+                    mapOf(
+                        "totalViews" to safeTotal,
+                        "todayVisits" to safeVisits,
+                        "topNewsViews" to safeTop,
+                        "wbViews" to safeWb,
+                        "jobsViews" to safeJobs,
+                        "indiaViews" to safeIndia,
+                        "globalViews" to safeGlobal,
+                        "updatedBy" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "dateKey" to dateKey,
+                        "totalViews" to safeTotal,
+                        "todayVisits" to safeVisits,
+                        "topNewsViews" to safeTop,
+                        "wbViews" to safeWb,
+                        "jobsViews" to safeJobs,
+                        "indiaViews" to safeIndia,
+                        "globalViews" to safeGlobal,
+                        "updatedBy" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, dailyPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordStoryEvent(
+        storyKey: String,
+        title: String,
+        categoryName: String,
+        source: String,
+        isShare: Boolean
+    ): Result<Unit> {
+        val safeKey = storyKey.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(64)
+        if (safeKey.isBlank()) return Result.success(Unit)
+        val path = "$COLLECTION_STORY_STATS/$safeKey"
+        return try {
+            val uid = requireUserId()
+            val storyRef = db.collection(COLLECTION_STORY_STATS).document(safeKey)
+            val existing = storyRef.get().await()
+            if (existing.exists()) {
+                val views = (existing.getLong("views") ?: 0L) + if (isShare) 0L else 1L
+                val shares = (existing.getLong("shares") ?: 0L) + if (isShare) 1L else 0L
+                storyRef.update(
+                    mapOf(
+                        "title" to title.take(220),
+                        "category" to categoryName,
+                        "source" to source.ifBlank { "QuickNews IN" }.take(100),
+                        "views" to views,
+                        "shares" to shares,
+                        "updatedBy" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                storyRef.set(
+                    mapOf(
+                        "storyKey" to safeKey,
+                        "title" to title.take(220),
+                        "category" to categoryName,
+                        "source" to source.ifBlank { "QuickNews IN" }.take(100),
+                        "views" to if (isShare) 1L else 1L,
+                        "shares" to if (isShare) 1L else 0L,
+                        "updatedBy" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     private fun logStreamError(
         error: Throwable,
         operationType: OperationType,

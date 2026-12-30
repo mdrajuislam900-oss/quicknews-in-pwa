@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.LocalPrefsRepository
 import com.example.data.model.DailyAnalyticsDoc
 import com.example.data.model.LocalAnalyticsSnapshot
+import com.example.data.model.NewsArticle
 import com.example.data.model.SiteConfigDoc
 import com.example.data.model.StoryStatDoc
 import com.example.data.model.UiState
@@ -114,9 +115,9 @@ class AdminViewModel(
                 prefsRepo.cacheAdsConfig(enabled, clean)
                 onSaved(enabled, clean)
                 _statusMessage.value = if (enabled) {
-                    "AdSense enabled and synced to Firestore."
+                    "AdSense enabled and saved to Cloud Firestore."
                 } else {
-                    "Ads hidden cleanly until approved."
+                    "Ads kept hidden until approved."
                 }
             }.onFailure { err ->
                 _statusMessage.value = err.localizedMessage ?: "Could not save AdSense settings."
@@ -125,12 +126,61 @@ class AdminViewModel(
         }
     }
 
+    fun saveManualDailyMetrics(
+        totalViews: Long,
+        todayVisits: Long,
+        topNewsViews: Long,
+        wbViews: Long,
+        jobsViews: Long,
+        indiaViews: Long,
+        globalViews: Long
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = adminRepo.saveManualDailyAnalytics(
+                dateKey = todayKey,
+                totalViews = totalViews,
+                todayVisits = todayVisits,
+                topNewsViews = topNewsViews,
+                wbViews = wbViews,
+                jobsViews = jobsViews,
+                indiaViews = indiaViews,
+                globalViews = globalViews
+            )
+            result.onSuccess {
+                _statusMessage.value = "Updated daily traffic metrics for $todayKey."
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Failed to update daily metrics."
+            }
+            _isSaving.value = false
+        }
+    }
+
+    fun recordStoryEvent(article: NewsArticle, isShare: Boolean) {
+        viewModelScope.launch {
+            if (isShare) {
+                prefsRepo.recordStoryShare(article)
+            } else {
+                prefsRepo.recordStoryRead(article)
+            }
+            if (_isAdminVerified.value == true) {
+                adminRepo.recordStoryEvent(
+                    storyKey = article.storyKey,
+                    title = article.title,
+                    categoryName = article.category.name,
+                    source = article.source,
+                    isShare = isShare
+                )
+            }
+        }
+    }
+
     fun syncLocalStats(snapshot: LocalAnalyticsSnapshot) {
         viewModelScope.launch {
             _isSaving.value = true
             val result = adminRepo.syncLocalAnalyticsToCloud(snapshot)
             result.onSuccess {
-                _statusMessage.value = "Synced local traffic & top stories to Firestore ($currentUserId)."
+                _statusMessage.value = "Synced local traffic & top stories to Cloud Firestore."
             }.onFailure { err ->
                 _statusMessage.value = err.localizedMessage ?: "Sync failed. Check connection or permissions."
             }

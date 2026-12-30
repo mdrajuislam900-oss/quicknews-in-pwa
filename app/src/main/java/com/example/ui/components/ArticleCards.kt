@@ -409,6 +409,21 @@ fun ComplianceFooter(
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Spacer(Modifier.height(16.dp))
 
+        val footerLogoPreview = if (LocalInspectionMode.current) {
+            painterResource(com.example.R.drawable.ic_quicknews_logo)
+        } else null
+        AsyncImage(
+            model = com.example.R.drawable.ic_quicknews_logo,
+            contentDescription = "QuickNews IN logo",
+            placeholder = footerLogoPreview,
+            error = footerLogoPreview,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+        )
+        Spacer(Modifier.height(8.dp))
+
         Text(
             text = "QuickNews IN",
             style = MaterialTheme.typography.titleLarge,

@@ -1,6 +1,6 @@
 {
   "name": "QuickNews IN",
-  "description": "Mobile-first Indian news reader with live categories (Top News, WB, Jobs, India, Global), WhatsApp sharing, bookmarks, dark/light theme toggle, compliance pages, and a hidden Firebase-backed analytics and ad-control admin dashboard.",
+  "description": "Private owner admin console for QuickNews IN (Raju Islam) secured with Google Sign-In and Cloud Firestore for live traffic analytics, category breakdowns, newsroom feed monitoring, and AdSense controls.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
