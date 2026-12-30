@@ -1,0 +1,204 @@
+{
+  "entities": {
+    "SiteConfig": {
+      "title": "SiteConfig",
+      "description": "Publisher AdSense toggle and client ID configuration managed by authorized admins.",
+      "type": "object",
+      "properties": {
+        "adsEnabled": {
+          "type": "boolean",
+          "description": "Controls whether ad placements are visible in the reader app."
+        },
+        "adsenseClientId": {
+          "type": "string",
+          "description": "Publisher AdSense Client ID (e.g., ca-pub-xxxxxxxxxxxxxxxx) or empty string when unconfigured."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the admin who last updated the configuration."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["adsEnabled", "adsenseClientId", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "DailyAnalytics": {
+      "title": "DailyAnalytics",
+      "description": "Daily aggregate page views, visits, and per-category breakdown for QuickNews IN.",
+      "type": "object",
+      "properties": {
+        "dateKey": {
+          "type": "string",
+          "description": "Date key formatted as YYYY-MM-DD."
+        },
+        "totalViews": {
+          "type": "integer",
+          "description": "Total page/story views recorded on this day."
+        },
+        "todayVisits": {
+          "type": "integer",
+          "description": "Total app visits recorded on this day."
+        },
+        "topNewsViews": {
+          "type": "integer",
+          "description": "Views in the Top News category."
+        },
+        "wbViews": {
+          "type": "integer",
+          "description": "Views in the West Bengal (WB) category."
+        },
+        "jobsViews": {
+          "type": "integer",
+          "description": "Views in the Jobs category."
+        },
+        "indiaViews": {
+          "type": "integer",
+          "description": "Views in the India category."
+        },
+        "globalViews": {
+          "type": "integer",
+          "description": "Views in the Global category."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the admin who last synced this document."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last sync timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "dateKey",
+        "totalViews",
+        "todayVisits",
+        "topNewsViews",
+        "wbViews",
+        "jobsViews",
+        "indiaViews",
+        "globalViews",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoryStat": {
+      "title": "StoryStat",
+      "description": "Per-story click and WhatsApp share analytics for the most-read leaderboard.",
+      "type": "object",
+      "properties": {
+        "storyKey": {
+          "type": "string",
+          "description": "Sanitized unique identifier for the story."
+        },
+        "title": {
+          "type": "string",
+          "description": "Headline title of the story."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["TOP_NEWS", "WB", "JOBS", "INDIA", "GLOBAL"],
+          "description": "News category enum matching Kotlin NewsCategory."
+        },
+        "source": {
+          "type": "string",
+          "description": "Publisher source attribution."
+        },
+        "views": {
+          "type": "integer",
+          "description": "Total recorded views for this story."
+        },
+        "shares": {
+          "type": "integer",
+          "description": "Total recorded shares for this story."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the admin who last synced this document."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last sync timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["storyKey", "title", "category", "source", "views", "shares", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "UserBookmark": {
+      "title": "UserBookmark",
+      "description": "Optional per-user saved bookmark record isolated under the authenticated user's path.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID."
+        },
+        "storyKey": {
+          "type": "string",
+          "description": "Sanitized story key."
+        },
+        "title": {
+          "type": "string",
+          "description": "Headline title."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["TOP_NEWS", "WB", "JOBS", "INDIA", "GLOBAL"],
+          "description": "News category enum."
+        },
+        "url": {
+          "type": "string",
+          "description": "Original story link URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "storyKey", "title", "category", "url", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/site_config/{configId}": {
+      "schema": "SiteConfig",
+      "description": "AdSense enable/disable toggle and Client ID settings managed by verified admins."
+    },
+    "/analytics_daily/{dateId}": {
+      "schema": "DailyAnalytics",
+      "description": "Daily aggregate traffic views, visits, and per-category breakdown."
+    },
+    "/story_stats/{storyId}": {
+      "schema": "StoryStat",
+      "description": "Top-clicked and most-shared stories leaderboard."
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": "UserBookmark",
+      "description": "Per-user cloud-synced saved stories."
+    }
+  }
+}

@@ -1,0 +1,185 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email == 'mdrajuislam900@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+             (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidCategory(category) {
+      return category is string && category in ['TOP_NEWS', 'WB', 'JOBS', 'INDIA', 'GLOBAL'];
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidSiteConfig(data) {
+      return data.adsEnabled is bool &&
+             data.adsenseClientId is string && data.adsenseClientId.size() <= 64 &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             data.updatedBy == request.auth.uid &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDailyAnalytics(data, dateId) {
+      return data.dateKey is string && data.dateKey.size() == 10 && data.dateKey == dateId &&
+             data.totalViews is int && data.totalViews >= 0 &&
+             data.todayVisits is int && data.todayVisits >= 0 &&
+             data.topNewsViews is int && data.topNewsViews >= 0 &&
+             data.wbViews is int && data.wbViews >= 0 &&
+             data.jobsViews is int && data.jobsViews >= 0 &&
+             data.indiaViews is int && data.indiaViews >= 0 &&
+             data.globalViews is int && data.globalViews >= 0 &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             data.updatedBy == request.auth.uid &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStoryStat(data, storyId) {
+      return data.storyKey is string && data.storyKey.size() >= 1 && data.storyKey.size() <= 64 && data.storyKey == storyId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 220 &&
+             isValidCategory(data.category) &&
+             data.source is string && data.source.size() >= 1 && data.source.size() <= 100 &&
+             data.views is int && data.views >= 0 &&
+             data.shares is int && data.shares >= 0 &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             data.updatedBy == request.auth.uid &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBookmark(data, userId, bookmarkId) {
+      return data.userId is string && data.userId == userId && data.userId == request.auth.uid &&
+             data.storyKey is string && data.storyKey.size() >= 1 && data.storyKey.size() <= 64 && data.storyKey == bookmarkId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 220 &&
+             isValidCategory(data.category) &&
+             data.url is string && data.url.size() <= 500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- Admin Registry (read own only, server-managed writes) ---
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && request.auth.uid == adminUid;
+      allow list, create, update, delete: if false;
+    }
+
+    // --- Site Config / AdSense Settings ---
+    match /site_config/{configId} {
+      allow get: if isAdmin() && isValidId(configId);
+      allow list: if false;
+
+      allow create: if isAdmin() &&
+                       isValidId(configId) &&
+                       isValidSiteConfig(incoming()) &&
+                       incoming().keys().hasAll(['adsEnabled', 'adsenseClientId', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['adsEnabled', 'adsenseClientId', 'updatedBy', 'createdAt', 'updatedAt']);
+
+      allow update: if isAdmin() &&
+                       isValidId(configId) &&
+                       isValidSiteConfig(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['adsEnabled', 'adsenseClientId', 'updatedBy', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // --- Daily Aggregate Traffic Analytics ---
+    match /analytics_daily/{dateId} {
+      allow get: if isAdmin() && isValidId(dateId);
+      // No exists()/get() in list rules (Pillar 8 Cost Optimization)
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(dateId) &&
+                       isValidDailyAnalytics(incoming(), dateId) &&
+                       incoming().keys().hasAll(['dateKey', 'totalViews', 'todayVisits', 'topNewsViews', 'wbViews', 'jobsViews', 'indiaViews', 'globalViews', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['dateKey', 'totalViews', 'todayVisits', 'topNewsViews', 'wbViews', 'jobsViews', 'indiaViews', 'globalViews', 'updatedBy', 'createdAt', 'updatedAt']);
+
+      allow update: if isAdmin() &&
+                       isValidId(dateId) &&
+                       isValidDailyAnalytics(incoming(), dateId) &&
+                       incoming().dateKey == existing().dateKey &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['totalViews', 'todayVisits', 'topNewsViews', 'wbViews', 'jobsViews', 'indiaViews', 'globalViews', 'updatedBy', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // --- Most Read / Top Clicked Stories Leaderboard ---
+    match /story_stats/{storyId} {
+      allow get: if isAdmin() && isValidId(storyId);
+      // No exists()/get() in list rules (Pillar 8 Cost Optimization)
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(storyId) &&
+                       isValidStoryStat(incoming(), storyId) &&
+                       incoming().keys().hasAll(['storyKey', 'title', 'category', 'source', 'views', 'shares', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['storyKey', 'title', 'category', 'source', 'views', 'shares', 'updatedBy', 'createdAt', 'updatedAt']);
+
+      allow update: if isAdmin() &&
+                       isValidId(storyId) &&
+                       isValidStoryStat(incoming(), storyId) &&
+                       incoming().storyKey == existing().storyKey &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'source', 'views', 'shares', 'updatedBy', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // --- Per-User Cloud Bookmarks (Strictly Owner Isolated) ---
+    match /users/{userId}/bookmarks/{bookmarkId} {
+      allow get: if isSignedIn() && isValidId(bookmarkId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(bookmarkId) &&
+                       request.auth.uid == userId &&
+                       isValidBookmark(incoming(), userId, bookmarkId) &&
+                       incoming().keys().hasAll(['userId', 'storyKey', 'title', 'category', 'url', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'storyKey', 'title', 'category', 'url', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+                       isValidId(bookmarkId) &&
+                       request.auth.uid == userId &&
+                       isValidBookmark(incoming(), userId, bookmarkId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().storyKey == existing().storyKey &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'url', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(bookmarkId) && request.auth.uid == userId;
+    }
+  }
+}
