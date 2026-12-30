@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "415318721659",
+    "firebase_url": "https://quicknews-in-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "quicknews-in",
+    "storage_bucket": "quicknews-in.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:415318721659:android:b7b33b83352181e17c4ede",
+        "android_client_info": {
+          "package_name": "com.aistudio.quicknewsin.qnkxtr"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "415318721659-dm251cli5prr5ppisv34a2d3d5oh2h0j.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.quicknewsin.qnkxtr",
+            "certificate_hash": "7c4d7338fd4cf4af492d5c0f430bf8828b794a68"
+          }
+        },
+        {
+          "client_id": "415318721659-mjboepcgvfn25a2cpnuoo8ub1349rsrs.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAzc7cxIcvM5lAVxkHqfb1kFASTFrQICTo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "415318721659-mjboepcgvfn25a2cpnuoo8ub1349rsrs.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
