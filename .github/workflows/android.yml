@@ -2,8 +2,7 @@ name: Android Debug APK
 
 on:
   push:
-    branches:
-      - main
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
@@ -46,15 +45,17 @@ jobs:
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
+
       - name: Print Debug SHA-1
         run: keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:"
-        - name: Print Debug Keystore Base64
-       run: base64 -w 0 debug.keystore
-        
+
+      - name: Print Debug Keystore Base64
+        run: base64 -w 0 debug.keystore
+
       - name: Ensure google-services.json exists for CI compile
         run: |
           if [ ! -f app/google-services.json ]; then
-            echo "::warning::app/google-services.json not found in repo; creating CI-only stub so compile succeeds."
+            echo "::warning::app/google-services.json not found in repo; creating CI placeholder."
             cat > app/google-services.json <<'EOF'
           {
             "project_info": {
@@ -78,7 +79,7 @@ jobs:
                 ],
                 "api_key": [
                   {
-                    "current_key": "AIzaSyPlaceholderKeyForCIBuildOnly000000000"
+                    "current_key": "AIzaSyPlaceholderKeyForCIBuildOnly"
                   }
                 ],
                 "services": {
@@ -94,23 +95,13 @@ jobs:
           fi
 
       - name: Build Debug APK
-        run: |
-          if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon --stacktrace
-          else
-            echo "Gradle wrapper jar missing; running pinned Gradle 9.3.1..."
-            gradle assembleDebug --no-daemon --stacktrace
-          fi
+        run: ./gradlew assembleDebug --stacktrace
 
       - name: Inspect debug APK outputs
-        if: always()
-        run: ls -lh app/build/outputs/apk/debug/ || echo "No debug APK output directory found."
+        run: ls -lh app/build/outputs/apk/debug/
 
       - name: Upload Debug APK artifact
-        if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
-          name: QuickNews-IN-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: warn
+          name: app-debug
+          path: app
