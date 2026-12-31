@@ -54,36 +54,19 @@ jobs:
         run: |
           keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:"
 
-      - name: Ensure google-services.json exists for CI compile
+      - name: Lock in real google-services.json from GitHub Secret
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ ! -f app/google-services.json ]; then
-            echo "::warning::app/google-services.json not found in repo; using CI placeholder for compile"
-            cat > app/google-services.json <<'EOF'
-          {
-            "project_info": {
-              "project_number": "000000000000",
-              "project_id": "ci-placeholder-project",
-              "storage_bucket": "ci-placeholder-project.appspot.com"
-            },
-            "client": [
-              {
-                "client_info": {
-                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000",
-                  "android_client_info": {
-                    "package_name": "com.aistudio.quicknewsin.qnkxtr"
-                  }
-                },
-                "oauth_client": [
-                  {
-                    "client_id": "000000000000-placeholder.apps.googleusercontent.com",
-                    "client_type": 3
-                  }
-                ]
-              }
-            ],
-            "configuration_version": "1"
-          }
-          EOF
+          mkdir -p app
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Locked in real app/google-services.json from GOOGLE_SERVICES_JSON secret."
+          elif [ -f app/google-services.json ]; then
+            echo "Using existing app/google-services.json from repository."
+          else
+            echo "::error::Missing GOOGLE_SERVICES_JSON secret and app/google-services.json file!"
+            exit 1
           fi
 
       - name: Build Debug APK
