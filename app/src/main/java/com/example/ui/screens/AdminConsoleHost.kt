@@ -120,7 +120,7 @@ fun AdminConsoleHost(
     val adsState by adminViewModel.adsConfigState.collectAsStateWithLifecycle()
     val dailyState by adminViewModel.dailyAnalyticsState.collectAsStateWithLifecycle()
     val topStoriesState by adminViewModel.topStoriesState.collectAsStateWithLifecycle()
-    val localAnalytics by adminViewModel.localAnalytics.collectAsStateWithLifecycle()
+    val analyticsSourceLabel by adminViewModel.analyticsSourceLabel.collectAsStateWithLifecycle()
     val statusMessage by adminViewModel.statusMessage.collectAsStateWithLifecycle()
     val cloudStatusNotice by adminViewModel.cloudStatusNotice.collectAsStateWithLifecycle()
     val isSaving by adminViewModel.isSaving.collectAsStateWithLifecycle()
@@ -304,11 +304,11 @@ fun AdminConsoleHost(
                         AdminTab.OVERVIEW -> AdminOverviewTab(
                             cloudDaily = cloudDaily,
                             cloudStories = cloudStories,
-                            localAnalytics = localAnalytics,
+                            analyticsSourceLabel = analyticsSourceLabel,
                             isSaving = isSaving,
                             cloudStatusNotice = cloudStatusNotice,
                             onReconnectCloud = adminViewModel::reconnectCloud,
-                            onSyncNow = { adminViewModel.syncLocalStats(localAnalytics) },
+                            onSyncNow = adminViewModel::refreshCloudAnalytics,
                             onEditMetricsClick = { showEditMetrics = true },
                             onOpenNewsroom = { activeTab = AdminTab.NEWSROOM }
                         )
@@ -321,11 +321,9 @@ fun AdminConsoleHost(
                             onSelectCategory = newsViewModel::selectCategory,
                             onRefresh = newsViewModel::refreshCurrentCategory,
                             onReadArticle = { article ->
-                                adminViewModel.recordStoryEvent(article, isShare = false)
                                 activeArticle = article
                             },
                             onShareArticle = { article ->
-                                adminViewModel.recordStoryEvent(article, isShare = true)
                                 shareToWhatsApp(context, article)
                             },
                             onToggleBookmark = newsViewModel::toggleBookmark
@@ -367,13 +365,13 @@ fun AdminConsoleHost(
 
                     if (showEditMetrics) {
                         EditDailyMetricsSheet(
-                            initialTotal = maxOf(cloudDaily?.totalViews ?: 0L, localAnalytics.totalViews),
-                            initialVisits = maxOf(cloudDaily?.todayVisits ?: 0L, localAnalytics.todayVisits),
-                            initialTop = maxOf(cloudDaily?.topNewsViews ?: 0L, localAnalytics.topNewsViews),
-                            initialWb = maxOf(cloudDaily?.wbViews ?: 0L, localAnalytics.wbViews),
-                            initialJobs = maxOf(cloudDaily?.jobsViews ?: 0L, localAnalytics.jobsViews),
-                            initialIndia = maxOf(cloudDaily?.indiaViews ?: 0L, localAnalytics.indiaViews),
-                            initialGlobal = maxOf(cloudDaily?.globalViews ?: 0L, localAnalytics.globalViews),
+                            initialTotal = cloudDaily?.totalViews ?: 0L,
+                            initialVisits = cloudDaily?.todayVisits ?: 0L,
+                            initialTop = cloudDaily?.topNewsViews ?: 0L,
+                            initialWb = cloudDaily?.wbViews ?: 0L,
+                            initialJobs = cloudDaily?.jobsViews ?: 0L,
+                            initialIndia = cloudDaily?.indiaViews ?: 0L,
+                            initialGlobal = cloudDaily?.globalViews ?: 0L,
                             onDismiss = { showEditMetrics = false },
                             onSave = { total, visits, top, wb, jobs, india, global ->
                                 adminViewModel.saveManualDailyMetrics(
@@ -399,12 +397,10 @@ fun AdminConsoleHost(
             isBookmarked = article.storyKey in bookmarkKeys,
             onDismiss = { activeArticle = null },
             onWhatsAppShare = {
-                adminViewModel.recordStoryEvent(article, isShare = true)
                 shareToWhatsApp(context, article)
             },
             onBookmarkToggle = { newsViewModel.toggleBookmark(article) },
             onOpenOriginal = {
-                adminViewModel.recordStoryEvent(article, isShare = false)
                 openExternalUrl(context, article.url)
             }
         )

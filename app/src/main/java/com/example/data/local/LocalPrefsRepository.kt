@@ -54,24 +54,8 @@ class LocalPrefsRepository(private val context: Context) {
         prefs[KEY_DISMISSED_UPDATE_VERSION].orEmpty()
     }
 
-    val localAnalytics: Flow<LocalAnalyticsSnapshot> = ds.data.map { prefs ->
-        val today = currentDateKey()
-        val storedDate = prefs[KEY_ANALYTICS_DATE].orEmpty()
-        val visitsToday = if (storedDate == today) (prefs[KEY_TODAY_VISITS] ?: 0L) else 0L
-        val storyStats = decodeStoryMetrics(prefs[KEY_STORY_STATS_JSON].orEmpty())
-            .sortedByDescending { it.views * 10L + it.shares }
-        LocalAnalyticsSnapshot(
-            dateKey = today,
-            totalViews = prefs[KEY_TOTAL_VIEWS] ?: 0L,
-            todayVisits = visitsToday,
-            topNewsViews = prefs[KEY_VIEWS_TOP] ?: 0L,
-            wbViews = prefs[KEY_VIEWS_WB] ?: 0L,
-            jobsViews = prefs[KEY_VIEWS_JOBS] ?: 0L,
-            indiaViews = prefs[KEY_VIEWS_INDIA] ?: 0L,
-            globalViews = prefs[KEY_VIEWS_GLOBAL] ?: 0L,
-            totalShares = prefs[KEY_TOTAL_SHARES] ?: 0L,
-            topStories = storyStats
-        )
+    val localAnalytics: Flow<LocalAnalyticsSnapshot> = ds.data.map {
+        LocalAnalyticsSnapshot(dateKey = currentDateKey())
     }
 
     suspend fun toggleTheme() {
@@ -146,94 +130,23 @@ class LocalPrefsRepository(private val context: Context) {
         return result
     }
 
-    suspend fun recordAppVisit() {
-        val today = currentDateKey()
+    /**
+     * Removes any previously stored local inflated counters so the Admin app
+     * only ever shows real cloud analytics.
+     */
+    suspend fun clearLegacyLocalAnalytics() {
         ds.edit { prefs ->
-            val storedDate = prefs[KEY_ANALYTICS_DATE].orEmpty()
-            val visits = if (storedDate == today) (prefs[KEY_TODAY_VISITS] ?: 0L) + 1L else 1L
-            prefs[KEY_ANALYTICS_DATE] = today
-            prefs[KEY_TODAY_VISITS] = visits
-            prefs[KEY_TOTAL_VIEWS] = (prefs[KEY_TOTAL_VIEWS] ?: 0L) + 1L
+            prefs.remove(KEY_ANALYTICS_DATE)
+            prefs.remove(KEY_TOTAL_VIEWS)
+            prefs.remove(KEY_TODAY_VISITS)
+            prefs.remove(KEY_TOTAL_SHARES)
+            prefs.remove(KEY_VIEWS_TOP)
+            prefs.remove(KEY_VIEWS_WB)
+            prefs.remove(KEY_VIEWS_JOBS)
+            prefs.remove(KEY_VIEWS_INDIA)
+            prefs.remove(KEY_VIEWS_GLOBAL)
+            prefs.remove(KEY_STORY_STATS_JSON)
         }
-    }
-
-    suspend fun recordCategoryView(category: NewsCategory) {
-        val today = currentDateKey()
-        ds.edit { prefs ->
-            if (prefs[KEY_ANALYTICS_DATE] != today) {
-                prefs[KEY_ANALYTICS_DATE] = today
-                prefs[KEY_TODAY_VISITS] = 1L
-            }
-            prefs[KEY_TOTAL_VIEWS] = (prefs[KEY_TOTAL_VIEWS] ?: 0L) + 1L
-            val catKey = categoryViewsKey(category)
-            prefs[catKey] = (prefs[catKey] ?: 0L) + 1L
-        }
-    }
-
-    suspend fun recordStoryRead(article: NewsArticle) {
-        val today = currentDateKey()
-        ds.edit { prefs ->
-            if (prefs[KEY_ANALYTICS_DATE] != today) {
-                prefs[KEY_ANALYTICS_DATE] = today
-                prefs[KEY_TODAY_VISITS] = 1L
-            }
-            prefs[KEY_TOTAL_VIEWS] = (prefs[KEY_TOTAL_VIEWS] ?: 0L) + 1L
-            val catKey = categoryViewsKey(article.category)
-            prefs[catKey] = (prefs[catKey] ?: 0L) + 1L
-
-            val list = decodeStoryMetrics(prefs[KEY_STORY_STATS_JSON].orEmpty()).toMutableList()
-            val idx = list.indexOfFirst { it.storyKey == article.storyKey }
-            if (idx >= 0) {
-                val old = list[idx]
-                list[idx] = old.copy(views = old.views + 1L)
-            } else {
-                list.add(
-                    StoryMetricLocal(
-                        storyKey = article.storyKey,
-                        title = article.title.take(200),
-                        category = article.category,
-                        source = article.source.take(80),
-                        views = 1L,
-                        shares = 0L
-                    )
-                )
-            }
-            val trimmed = list.sortedByDescending { it.views + it.shares }.take(25)
-            prefs[KEY_STORY_STATS_JSON] = encodeStoryMetrics(trimmed)
-        }
-    }
-
-    suspend fun recordStoryShare(article: NewsArticle) {
-        ds.edit { prefs ->
-            prefs[KEY_TOTAL_SHARES] = (prefs[KEY_TOTAL_SHARES] ?: 0L) + 1L
-            val list = decodeStoryMetrics(prefs[KEY_STORY_STATS_JSON].orEmpty()).toMutableList()
-            val idx = list.indexOfFirst { it.storyKey == article.storyKey }
-            if (idx >= 0) {
-                val old = list[idx]
-                list[idx] = old.copy(shares = old.shares + 1L)
-            } else {
-                list.add(
-                    StoryMetricLocal(
-                        storyKey = article.storyKey,
-                        title = article.title.take(200),
-                        category = article.category,
-                        source = article.source.take(80),
-                        views = 1L,
-                        shares = 1L
-                    )
-                )
-            }
-            val trimmed = list.sortedByDescending { it.views + it.shares }.take(25)
-            prefs[KEY_STORY_STATS_JSON] = encodeStoryMetrics(trimmed)
-        }
-    }
-
-    private fun categoryViewsKey(category: NewsCategory) = when (category) {
-        NewsCategory.TOP_NEWS -> KEY_VIEWS_TOP
-        NewsCategory.WB -> KEY_VIEWS_WB
-        NewsCategory.JOBS -> KEY_VIEWS_JOBS
-        NewsCategory.INDIA -> KEY_VIEWS_INDIA
-        NewsCategory.GLOBAL -> KEY_VIEWS_GLOBAL
     }
 
     private fun categoryCacheKey(category: NewsCategory) =

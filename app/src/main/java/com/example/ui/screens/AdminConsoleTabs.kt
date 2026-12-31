@@ -30,7 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
@@ -79,7 +79,6 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.model.CompliancePage
 import com.example.data.model.DailyAnalyticsDoc
-import com.example.data.model.LocalAnalyticsSnapshot
 import com.example.data.model.NewsArticle
 import com.example.data.model.NewsCategory
 import com.example.data.model.SiteConfigDoc
@@ -97,7 +96,7 @@ import com.example.ui.viewmodel.AppUpdateUiState
 fun AdminOverviewTab(
     cloudDaily: DailyAnalyticsDoc?,
     cloudStories: List<StoryStatDoc>,
-    localAnalytics: LocalAnalyticsSnapshot,
+    analyticsSourceLabel: String = "Cloud Firestore",
     isSaving: Boolean,
     cloudStatusNotice: String? = null,
     onReconnectCloud: () -> Unit = {},
@@ -106,48 +105,40 @@ fun AdminOverviewTab(
     onOpenNewsroom: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val totalViews = maxOf(cloudDaily?.totalViews ?: 0L, localAnalytics.totalViews)
-    val todayVisits = maxOf(cloudDaily?.todayVisits ?: 0L, localAnalytics.todayVisits)
+    val totalViews = (cloudDaily?.totalViews ?: 0L).coerceAtLeast(0L)
+    val todayVisits = (cloudDaily?.todayVisits ?: 0L).coerceAtLeast(0L)
     val categoryViewsMap = mapOf(
-        NewsCategory.TOP_NEWS to maxOf(cloudDaily?.topNewsViews ?: 0L, localAnalytics.topNewsViews),
-        NewsCategory.WB to maxOf(cloudDaily?.wbViews ?: 0L, localAnalytics.wbViews),
-        NewsCategory.JOBS to maxOf(cloudDaily?.jobsViews ?: 0L, localAnalytics.jobsViews),
-        NewsCategory.INDIA to maxOf(cloudDaily?.indiaViews ?: 0L, localAnalytics.indiaViews),
-        NewsCategory.GLOBAL to maxOf(cloudDaily?.globalViews ?: 0L, localAnalytics.globalViews)
+        NewsCategory.TOP_NEWS to (cloudDaily?.topNewsViews ?: 0L).coerceAtLeast(0L),
+        NewsCategory.WB to (cloudDaily?.wbViews ?: 0L).coerceAtLeast(0L),
+        NewsCategory.JOBS to (cloudDaily?.jobsViews ?: 0L).coerceAtLeast(0L),
+        NewsCategory.INDIA to (cloudDaily?.indiaViews ?: 0L).coerceAtLeast(0L),
+        NewsCategory.GLOBAL to (cloudDaily?.globalViews ?: 0L).coerceAtLeast(0L)
     )
 
-    val mergedTopStories: List<StoryMetricLocal> = remember(cloudStories, localAnalytics.topStories) {
+    val mergedTopStories: List<StoryMetricLocal> = remember(cloudStories) {
         val byKey = linkedMapOf<String, StoryMetricLocal>()
         for (c in cloudStories) {
             val resolvedKey = c.storyKey.ifBlank { c.id }.trim()
-            if (resolvedKey.isBlank() || c.title.isBlank()) continue
+            if (resolvedKey.isBlank()) continue
+            val views = c.views.coerceAtLeast(0L)
+            val shares = c.shares.coerceAtLeast(0L)
+            if (views <= 0L && shares <= 0L) continue
             byKey[resolvedKey] = StoryMetricLocal(
                 storyKey = resolvedKey,
-                title = c.title,
+                title = c.title.ifBlank { resolvedKey },
                 category = NewsCategory.fromRaw(c.category),
                 source = c.source.ifBlank { "QuickNews IN" },
-                views = c.views.coerceAtLeast(0L),
-                shares = c.shares.coerceAtLeast(0L)
+                views = views,
+                shares = shares
             )
         }
-        for (l in localAnalytics.topStories) {
-            val resolvedKey = l.storyKey.trim()
-            if (resolvedKey.isBlank() || l.title.isBlank()) continue
-            val prev = byKey[resolvedKey]
-            byKey[resolvedKey] = if (prev != null) {
-                prev.copy(views = maxOf(prev.views, l.views), shares = maxOf(prev.shares, l.shares))
-            } else {
-                l
-            }
-        }
         byKey.values
-            .filter { it.views > 0L || it.shares > 0L }
             .sortedByDescending { it.views * 10L + it.shares }
-            .take(10)
+            .take(15)
     }
 
-    val totalStoryShares = remember(mergedTopStories, localAnalytics.totalShares) {
-        maxOf(localAnalytics.totalShares, mergedTopStories.sumOf { it.shares })
+    val totalStoryShares = remember(mergedTopStories) {
+        mergedTopStories.sumOf { it.shares }
     }
 
     LazyColumn(
@@ -159,41 +150,51 @@ fun AdminOverviewTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onSyncNow,
-                    enabled = !isSaving,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("overview_sync_button")
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (isSaving) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    OutlinedButton(
+                        onClick = onSyncNow,
+                        enabled = !isSaving,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("overview_sync_button")
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isSaving) "Syncing…" else "Sync Cloud")
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (isSaving) "Syncing…" else "Sync Cloud")
+                    Button(
+                        onClick = onEditMetricsClick,
+                        enabled = !isSaving,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("overview_edit_metrics_button")
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Update Stats")
+                    }
                 }
-                Button(
-                    onClick = onEditMetricsClick,
-                    enabled = !isSaving,
+                Text(
+                    text = "Read-only • $analyticsSourceLabel • Admin opens never count as views",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("overview_edit_metrics_button")
-                ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Update Stats")
-                }
+                        .padding(horizontal = 4.dp)
+                        .testTag("overview_readonly_source_label")
+                )
             }
         }
 
@@ -358,7 +359,7 @@ fun AdminOverviewTab(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "No story clicks recorded yet. Open or share any article in Newsroom to track top stories here locally and in Firestore.",
+                            text = "No reader views recorded in Cloud Firestore or Realtime Database yet. Admin opens and refreshes never count as views.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

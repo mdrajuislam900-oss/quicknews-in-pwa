@@ -63,17 +63,12 @@ class NewsViewModel(
     val feedback: StateFlow<ReaderFeedback?> = _feedback.asStateFlow()
 
     init {
-        viewModelScope.launch {
-            prefsRepo.recordAppVisit()
-            prefsRepo.recordCategoryView(NewsCategory.TOP_NEWS)
-        }
         loadCategory(NewsCategory.TOP_NEWS, forceRefresh = false)
     }
 
     fun selectCategory(category: NewsCategory) {
         if (_selectedCategory.value != category) {
             _selectedCategory.value = category
-            viewModelScope.launch { prefsRepo.recordCategoryView(category) }
         }
         val currentState = _articlesByCategory.value[category]
         if (currentState !is UiState.Success) {
@@ -161,14 +156,6 @@ class NewsViewModel(
             prefsRepo.removeBookmark(storyKey)
             postFeedback("Removed from Bookmarks")
         }
-    }
-
-    fun recordStoryRead(article: NewsArticle) {
-        viewModelScope.launch { prefsRepo.recordStoryRead(article) }
-    }
-
-    fun recordStoryShare(article: NewsArticle) {
-        viewModelScope.launch { prefsRepo.recordStoryShare(article) }
     }
 
     fun updateCachedAdsConfig(enabled: Boolean, clientId: String) {

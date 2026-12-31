@@ -3,7 +3,7 @@ package com.example.data.remote
 import android.content.Context
 import android.util.Log
 import com.example.data.model.DailyAnalyticsDoc
-import com.example.data.model.LocalAnalyticsSnapshot
+import com.example.data.model.NewsCategory
 import com.example.data.model.SiteConfigDoc
 import com.example.data.model.StoryStatDoc
 import com.example.data.model.UserBookmarkDoc
@@ -33,6 +33,19 @@ sealed interface SyncOutcome {
     data class QueuedOffline(val message: String) : SyncOutcome
 }
 
+data class CloudAnalyticsSnapshot(
+    val daily: DailyAnalyticsDoc?,
+    val topStories: List<StoryStatDoc>,
+    val firestoreDaily: DailyAnalyticsDoc?,
+    val firestoreTopStories: List<StoryStatDoc>,
+    val rtdbDaily: DailyAnalyticsDoc?,
+    val rtdbTopStories: List<StoryStatDoc>,
+    val firestoreDailyRead: Boolean,
+    val firestoreStoriesRead: Boolean,
+    val sourceLabel: String,
+    val diagnosticError: String? = null
+)
+
 private data class ReadResult(
     val snapshot: DocumentSnapshot?,
     val diagnosticError: String? = null
@@ -40,7 +53,8 @@ private data class ReadResult(
 
 class AdminAnalyticsRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val rtdbReader: RtdbAnalyticsReader = RtdbAnalyticsReader(auth)
 ) {
     constructor(context: Context) : this(
         FirestoreProvider.getDatabase(context.applicationContext)
@@ -192,7 +206,9 @@ class AdminAnalyticsRepository(
                     snapshot.toObjects(
                         StoryStatDoc::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.views * 10L + it.shares }
+                    )
+                        .filter { it.views > 0L || it.shares > 0L }
+                        .sortedByDescending { it.views * 10L + it.shares }
                 }
                 .catch { error ->
                     logStreamError(error, OperationType.LIST, COLLECTION_STORY_STATS, uid)
@@ -208,8 +224,9 @@ class AdminAnalyticsRepository(
                                 StoryStatDoc::class.java,
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                             )
+                            .filter { it.views > 0L || it.shares > 0L }
                             .sortedByDescending { it.views * 10L + it.shares }
-                            .take(10)
+                            .take(15)
                         emit(fallback)
                     } else {
                         throw error
@@ -283,150 +300,152 @@ class AdminAnalyticsRepository(
         }
     }
 
-    suspend fun syncLocalAnalyticsToCloud(local: LocalAnalyticsSnapshot): Result<SyncOutcome> {
-        val dateKey = local.dateKey.ifBlank { "2026-12-30" }
-        val dailyPath = "$COLLECTION_ANALYTICS_DAILY/$dateKey"
+    /**
+     * Strictly read-only sync: fetches real analytics stored in Cloud Firestore
+     * (analytics_daily/{dateKey}, story_stats) and Firebase Realtime Database
+     * (analytics_daily/{dateKey}, news_stats). Never writes or increments counters.
+     */
+    suspend fun fetchRealCloudAnalytics(dateKey: String): Result<CloudAnalyticsSnapshot> {
+        val safeDate = dateKey.ifBlank { "2026-12-30" }
+        val dailyPath = "$COLLECTION_ANALYTICS_DAILY/$safeDate"
         return try {
-            val uid = requireUserId()
+            requireUserId()
             val netResult = ensureNetworkEnabled()
-            var lastDiagnostic: String? = netResult.detail
-            var anyQueuedOffline = !netResult.enabled
+            var diagnosticError: String? = null
+            var serverReachable = true
 
-            val dailyRef = db.collection(COLLECTION_ANALYTICS_DAILY).document(dateKey)
-            val dailyRead = getDocumentOrCache(dailyRef, dailyPath)
-            val existingDaily = dailyRead.snapshot
-            if (dailyRead.diagnosticError != null) {
-                lastDiagnostic = dailyRead.diagnosticError
-                anyQueuedOffline = true
-            } else if (existingDaily == null) {
-                anyQueuedOffline = true
+            // 1. Read Firestore analytics_daily/{dateKey}
+            val dailyRef = db.collection(COLLECTION_ANALYTICS_DAILY).document(safeDate)
+            val fsDailyRead = try {
+                val serverSnap = withTimeoutOrNull(READ_TIMEOUT_MS) {
+                    dailyRef.get(Source.SERVER).await()
+                }
+                if (serverSnap != null) {
+                    ReadResult(snapshot = serverSnap, diagnosticError = null)
+                } else {
+                    serverReachable = false
+                    val reason = netResult.detail ?: "Timed out after ${READ_TIMEOUT_MS}ms"
+                    val diag = "Read $dailyPath [DEADLINE_EXCEEDED]: $reason | ${currentConnectionContext()}"
+                    Log.w(TAG, diag)
+                    ReadResult(snapshot = readFromCacheOrNull(dailyRef, dailyPath), diagnosticError = diag)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.GET, dailyPath)
+                if (isOfflineException(e)) {
+                    serverReachable = false
+                }
+                val diag = formatDiagnosticError(e, "Read $dailyPath failed")
+                ReadResult(snapshot = readFromCacheOrNull(dailyRef, dailyPath), diagnosticError = diag)
+            }
+            if (fsDailyRead.diagnosticError != null) {
+                diagnosticError = fsDailyRead.diagnosticError
+            }
+            val fsDaily = fsDailyRead.snapshot
+                ?.takeIf { it.exists() }
+                ?.toObject(DailyAnalyticsDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val fsDailyReadOk = fsDailyRead.snapshot != null && fsDailyRead.diagnosticError == null
+
+            // 2. Read Firestore story_stats (strictly read-only)
+            var fsStoriesReadOk = false
+            val fsStories = try {
+                val source = if (serverReachable) Source.SERVER else Source.CACHE
+                val querySnap = withTimeoutOrNull(READ_TIMEOUT_MS) {
+                    db.collection(COLLECTION_STORY_STATS)
+                        .orderBy("views", Query.Direction.DESCENDING)
+                        .limit(15)
+                        .get(source)
+                        .await()
+                }
+                if (querySnap != null) {
+                    fsStoriesReadOk = serverReachable
+                    querySnap.toObjects(
+                        StoryStatDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                        .filter { it.views > 0L || it.shares > 0L }
+                        .sortedByDescending { it.views * 10L + it.shares }
+                } else {
+                    emptyList()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val rootErr = generateSequence<Throwable>(e) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (rootErr?.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+                    try {
+                        val fallbackSnap = withTimeoutOrNull(READ_TIMEOUT_MS) {
+                            db.collection(COLLECTION_STORY_STATS)
+                                .limit(20)
+                                .get(if (serverReachable) Source.SERVER else Source.CACHE)
+                                .await()
+                        }
+                        if (fallbackSnap != null) {
+                            fsStoriesReadOk = serverReachable
+                            fallbackSnap.toObjects(
+                                StoryStatDoc::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )
+                                .filter { it.views > 0L || it.shares > 0L }
+                                .sortedByDescending { it.views * 10L + it.shares }
+                                .take(15)
+                        } else {
+                            emptyList()
+                        }
+                    } catch (fe: CancellationException) {
+                        throw fe
+                    } catch (fe: Exception) {
+                        if (diagnosticError == null) {
+                            diagnosticError = formatDiagnosticError(fe, "Read $COLLECTION_STORY_STATS failed")
+                        }
+                        emptyList()
+                    }
+                } else {
+                    handleFirestoreError(e, OperationType.LIST, COLLECTION_STORY_STATS)
+                    if (diagnosticError == null) {
+                        diagnosticError = formatDiagnosticError(e, "Read $COLLECTION_STORY_STATS failed")
+                    }
+                    emptyList()
+                }
             }
 
-            val dailyTask = if (existingDaily != null && existingDaily.exists()) {
-                val cloudTotal = (existingDaily.getLong("totalViews") ?: 0L).coerceAtLeast(local.totalViews)
-                val cloudVisits = (existingDaily.getLong("todayVisits") ?: 0L).coerceAtLeast(local.todayVisits)
-                val cloudTop = (existingDaily.getLong("topNewsViews") ?: 0L).coerceAtLeast(local.topNewsViews)
-                val cloudWb = (existingDaily.getLong("wbViews") ?: 0L).coerceAtLeast(local.wbViews)
-                val cloudJobs = (existingDaily.getLong("jobsViews") ?: 0L).coerceAtLeast(local.jobsViews)
-                val cloudIndia = (existingDaily.getLong("indiaViews") ?: 0L).coerceAtLeast(local.indiaViews)
-                val cloudGlobal = (existingDaily.getLong("globalViews") ?: 0L).coerceAtLeast(local.globalViews)
-                dailyRef.update(
-                    mapOf(
-                        "totalViews" to cloudTotal,
-                        "todayVisits" to cloudVisits,
-                        "topNewsViews" to cloudTop,
-                        "wbViews" to cloudWb,
-                        "jobsViews" to cloudJobs,
-                        "indiaViews" to cloudIndia,
-                        "globalViews" to cloudGlobal,
-                        "updatedBy" to uid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            } else {
-                dailyRef.set(
-                    mapOf(
-                        "dateKey" to dateKey,
-                        "totalViews" to local.totalViews,
-                        "todayVisits" to local.todayVisits,
-                        "topNewsViews" to local.topNewsViews,
-                        "wbViews" to local.wbViews,
-                        "jobsViews" to local.jobsViews,
-                        "indiaViews" to local.indiaViews,
-                        "globalViews" to local.globalViews,
-                        "updatedBy" to uid,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            }
-
-            val dailyOutcome = awaitWriteWithOfflineFallback(
-                task = dailyTask,
-                actionLabel = "Sync $dailyPath",
-                networkInitiallyReady = netResult.enabled && existingDaily != null && dailyRead.diagnosticError == null,
-                initialDiagnostic = lastDiagnostic
+            // 3. Read Firebase Realtime Database (strictly read-only GET, if firebase_url is configured)
+            val rtdbPayload = rtdbReader.readRealAnalytics(
+                databaseUrl = db.app.options.databaseUrl,
+                dateKey = safeDate
             )
-            if (dailyOutcome is SyncOutcome.QueuedOffline) {
-                anyQueuedOffline = true
-                lastDiagnostic = dailyOutcome.message
-            }
 
-            // Sync top 10 clicked stories (use fast cache path if server already timed out/offline so UI stays responsive)
-            var serverReachable = !anyQueuedOffline
-            for (story in local.topStories.take(10)) {
-                val safeKey = story.storyKey.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(64)
-                if (safeKey.isBlank()) continue
-                val storyPath = "$COLLECTION_STORY_STATS/$safeKey"
-                val storyRef = db.collection(COLLECTION_STORY_STATS).document(safeKey)
-                val storyRead = if (serverReachable) {
-                    getDocumentOrCache(storyRef, storyPath)
-                } else {
-                    ReadResult(snapshot = readFromCacheOrNull(storyRef, storyPath), diagnosticError = lastDiagnostic)
-                }
-                val existingStory = storyRead.snapshot
-                if (storyRead.diagnosticError != null) {
-                    lastDiagnostic = storyRead.diagnosticError
-                    anyQueuedOffline = true
-                    serverReachable = false
-                } else if (existingStory == null && !serverReachable) {
-                    anyQueuedOffline = true
-                }
+            val mergedDaily = mergeDailyDocs(fsDaily, rtdbPayload?.daily)
+            val mergedStories = mergeStoryLists(fsStories, rtdbPayload?.topStories.orEmpty())
+            val hasFsData = fsDaily != null || fsStories.isNotEmpty()
+            val hasRtdbData = rtdbPayload?.daily != null || rtdbPayload?.topStories?.isNotEmpty() == true
+            val sourceLabel = resolveAnalyticsSourceLabel(
+                hasFirestoreData = hasFsData,
+                hasRtdbData = hasRtdbData,
+                hasDiagnosticError = diagnosticError != null
+            )
 
-                val storyTask = if (existingStory != null && existingStory.exists()) {
-                    val mergedViews = (existingStory.getLong("views") ?: 0L).coerceAtLeast(story.views)
-                    val mergedShares = (existingStory.getLong("shares") ?: 0L).coerceAtLeast(story.shares)
-                    storyRef.update(
-                        mapOf(
-                            "title" to story.title.take(220),
-                            "category" to story.category.name,
-                            "source" to story.source.ifBlank { "QuickNews IN" }.take(100),
-                            "views" to mergedViews,
-                            "shares" to mergedShares,
-                            "updatedBy" to uid,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                } else {
-                    storyRef.set(
-                        mapOf(
-                            "storyKey" to safeKey,
-                            "title" to story.title.take(220),
-                            "category" to story.category.name,
-                            "source" to story.source.ifBlank { "QuickNews IN" }.take(100),
-                            "views" to story.views,
-                            "shares" to story.shares,
-                            "updatedBy" to uid,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-
-                val storyOutcome = awaitWriteWithOfflineFallback(
-                    task = storyTask,
-                    actionLabel = "Sync $storyPath",
-                    networkInitiallyReady = serverReachable && existingStory != null && storyRead.diagnosticError == null,
-                    initialDiagnostic = storyRead.diagnosticError ?: lastDiagnostic
+            Result.success(
+                CloudAnalyticsSnapshot(
+                    daily = mergedDaily,
+                    topStories = mergedStories,
+                    firestoreDaily = fsDaily,
+                    firestoreTopStories = fsStories,
+                    rtdbDaily = rtdbPayload?.daily,
+                    rtdbTopStories = rtdbPayload?.topStories.orEmpty(),
+                    firestoreDailyRead = fsDailyReadOk,
+                    firestoreStoriesRead = fsStoriesReadOk,
+                    sourceLabel = sourceLabel,
+                    diagnosticError = diagnosticError
                 )
-                if (storyOutcome is SyncOutcome.QueuedOffline) {
-                    anyQueuedOffline = true
-                    serverReachable = false
-                    lastDiagnostic = storyOutcome.message
-                }
-            }
-
-            if (anyQueuedOffline) {
-                val msg = lastDiagnostic?.takeIf { it.isNotBlank() }
-                    ?: "Sync queued locally (no server ACK) | ${currentConnectionContext()}"
-                Result.success(SyncOutcome.QueuedOffline(msg))
-            } else {
-                Result.success(SyncOutcome.Synced)
-            }
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, dailyPath)
+            handleFirestoreError(e, OperationType.GET, dailyPath)
             Result.failure(IllegalStateException(formatDiagnosticError(e, "Sync Cloud failed"), e))
         }
     }
@@ -499,66 +518,6 @@ class AdminAnalyticsRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, dailyPath)
             Result.failure(IllegalStateException(formatDiagnosticError(e, "Update Stats failed"), e))
-        }
-    }
-
-    suspend fun recordStoryEvent(
-        storyKey: String,
-        title: String,
-        categoryName: String,
-        source: String,
-        isShare: Boolean
-    ): Result<SyncOutcome> {
-        val safeKey = storyKey.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(64)
-        if (safeKey.isBlank()) return Result.success(SyncOutcome.Synced)
-        val path = "$COLLECTION_STORY_STATS/$safeKey"
-        return try {
-            val uid = requireUserId()
-            triggerEnableNetwork()
-            val storyRef = db.collection(COLLECTION_STORY_STATS).document(safeKey)
-            val read = getDocumentOrCache(storyRef, path)
-            val existing = read.snapshot
-            val task = if (existing != null && existing.exists()) {
-                val views = (existing.getLong("views") ?: 0L) + if (isShare) 0L else 1L
-                val shares = (existing.getLong("shares") ?: 0L) + if (isShare) 1L else 0L
-                storyRef.update(
-                    mapOf(
-                        "title" to title.take(220),
-                        "category" to categoryName,
-                        "source" to source.ifBlank { "QuickNews IN" }.take(100),
-                        "views" to views,
-                        "shares" to shares,
-                        "updatedBy" to uid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            } else {
-                storyRef.set(
-                    mapOf(
-                        "storyKey" to safeKey,
-                        "title" to title.take(220),
-                        "category" to categoryName,
-                        "source" to source.ifBlank { "QuickNews IN" }.take(100),
-                        "views" to 1L,
-                        "shares" to if (isShare) 1L else 0L,
-                        "updatedBy" to uid,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            }
-            val outcome = awaitWriteWithOfflineFallback(
-                task = task,
-                actionLabel = "Record $path",
-                networkInitiallyReady = existing != null && read.diagnosticError == null,
-                initialDiagnostic = read.diagnosticError
-            )
-            Result.success(outcome)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(IllegalStateException(formatDiagnosticError(e, "Record story failed"), e))
         }
     }
 
@@ -700,6 +659,86 @@ class AdminAnalyticsRepository(
             }
             val msg = error.message.orEmpty().lowercase()
             return msg.contains("client is offline") || msg.contains("unavailable")
+        }
+
+        fun mergeDailyDocs(
+            firestoreDaily: DailyAnalyticsDoc?,
+            rtdbDaily: DailyAnalyticsDoc?
+        ): DailyAnalyticsDoc? {
+            if (firestoreDaily == null && rtdbDaily == null) return null
+            if (firestoreDaily == null) return rtdbDaily
+            if (rtdbDaily == null) return firestoreDaily
+            return firestoreDaily.copy(
+                dateKey = firestoreDaily.dateKey.ifBlank { rtdbDaily.dateKey },
+                totalViews = maxOf(firestoreDaily.totalViews, rtdbDaily.totalViews).coerceAtLeast(0L),
+                todayVisits = maxOf(firestoreDaily.todayVisits, rtdbDaily.todayVisits).coerceAtLeast(0L),
+                topNewsViews = maxOf(firestoreDaily.topNewsViews, rtdbDaily.topNewsViews).coerceAtLeast(0L),
+                wbViews = maxOf(firestoreDaily.wbViews, rtdbDaily.wbViews).coerceAtLeast(0L),
+                jobsViews = maxOf(firestoreDaily.jobsViews, rtdbDaily.jobsViews).coerceAtLeast(0L),
+                indiaViews = maxOf(firestoreDaily.indiaViews, rtdbDaily.indiaViews).coerceAtLeast(0L),
+                globalViews = maxOf(firestoreDaily.globalViews, rtdbDaily.globalViews).coerceAtLeast(0L)
+            )
+        }
+
+        fun mergeStoryLists(
+            firestoreStories: List<StoryStatDoc>,
+            rtdbStories: List<StoryStatDoc>
+        ): List<StoryStatDoc> {
+            val byKey = linkedMapOf<String, StoryStatDoc>()
+            fun absorb(doc: StoryStatDoc) {
+                val key = doc.storyKey.ifBlank { doc.id }.trim()
+                if (key.isBlank()) return
+                val views = doc.views.coerceAtLeast(0L)
+                val shares = doc.shares.coerceAtLeast(0L)
+                if (views <= 0L && shares <= 0L) return
+                val existing = byKey[key]
+                byKey[key] = if (existing == null) {
+                    doc.copy(
+                        id = doc.id.ifBlank { key },
+                        storyKey = key,
+                        category = NewsCategory.fromRaw(doc.category).name,
+                        source = doc.source.ifBlank { "QuickNews IN" },
+                        views = views,
+                        shares = shares
+                    )
+                } else {
+                    val betterTitle = if (existing.title.isNotBlank() && existing.title != key) {
+                        existing.title
+                    } else {
+                        doc.title.ifBlank { existing.title }
+                    }
+                    val betterSource = if (existing.source.isNotBlank() && existing.source != "QuickNews IN") {
+                        existing.source
+                    } else {
+                        doc.source.ifBlank { existing.source.ifBlank { "QuickNews IN" } }
+                    }
+                    existing.copy(
+                        title = betterTitle,
+                        source = betterSource,
+                        views = maxOf(existing.views, views),
+                        shares = maxOf(existing.shares, shares)
+                    )
+                }
+            }
+            firestoreStories.forEach(::absorb)
+            rtdbStories.forEach(::absorb)
+            return byKey.values
+                .sortedByDescending { it.views * 10L + it.shares }
+                .take(15)
+        }
+
+        fun resolveAnalyticsSourceLabel(
+            hasFirestoreData: Boolean,
+            hasRtdbData: Boolean,
+            hasDiagnosticError: Boolean
+        ): String {
+            return when {
+                hasFirestoreData && hasRtdbData -> "Firestore + Realtime DB"
+                hasFirestoreData -> "Cloud Firestore"
+                hasRtdbData -> "Realtime DB"
+                hasDiagnosticError -> "Cloud (unreachable)"
+                else -> "Cloud (no records yet)"
+            }
         }
     }
 }
