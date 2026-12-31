@@ -46,6 +46,14 @@ class LocalPrefsRepository(private val context: Context) {
         decodeArticles(prefs[KEY_BOOKMARKS_JSON].orEmpty())
     }
 
+    val updateSourceUrl: Flow<String> = ds.data.map { prefs ->
+        prefs[KEY_UPDATE_SOURCE_URL].orEmpty()
+    }
+
+    val dismissedUpdateVersion: Flow<String> = ds.data.map { prefs ->
+        prefs[KEY_DISMISSED_UPDATE_VERSION].orEmpty()
+    }
+
     val localAnalytics: Flow<LocalAnalyticsSnapshot> = ds.data.map { prefs ->
         val today = currentDateKey()
         val storedDate = prefs[KEY_ANALYTICS_DATE].orEmpty()
@@ -83,6 +91,18 @@ class LocalPrefsRepository(private val context: Context) {
         ds.edit { prefs ->
             prefs[KEY_ADS_ENABLED] = enabled
             prefs[KEY_ADSENSE_CLIENT_ID] = clientId.trim().take(64)
+        }
+    }
+
+    suspend fun setUpdateSourceUrl(url: String) {
+        ds.edit { prefs ->
+            prefs[KEY_UPDATE_SOURCE_URL] = url.trim().take(300)
+        }
+    }
+
+    suspend fun setDismissedUpdateVersion(versionKey: String) {
+        ds.edit { prefs ->
+            prefs[KEY_DISMISSED_UPDATE_VERSION] = versionKey.trim().take(64)
         }
     }
 
@@ -323,6 +343,8 @@ class LocalPrefsRepository(private val context: Context) {
         private val KEY_VIEWS_INDIA = longPreferencesKey("analytics_views_india")
         private val KEY_VIEWS_GLOBAL = longPreferencesKey("analytics_views_global")
         private val KEY_STORY_STATS_JSON = stringPreferencesKey("analytics_story_stats_json")
+        private val KEY_UPDATE_SOURCE_URL = stringPreferencesKey("update_source_url")
+        private val KEY_DISMISSED_UPDATE_VERSION = stringPreferencesKey("dismissed_update_version")
 
         fun currentDateKey(): String =
             SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())

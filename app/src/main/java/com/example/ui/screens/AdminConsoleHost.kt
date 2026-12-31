@@ -73,6 +73,8 @@ import com.example.ui.utils.openExternalUrl
 import com.example.ui.utils.sendContactEmail
 import com.example.ui.utils.shareToWhatsApp
 import com.example.ui.viewmodel.AdminViewModel
+import com.example.ui.viewmodel.AppUpdateUiState
+import com.example.ui.viewmodel.AppUpdateViewModel
 import com.example.ui.viewmodel.NewsViewModel
 
 private enum class AdminTab(val label: String, val icon: ImageVector) {
@@ -87,6 +89,7 @@ fun AdminConsoleHost(
     currentUserId: String,
     userEmail: String,
     newsViewModel: NewsViewModel,
+    appUpdateViewModel: AppUpdateViewModel,
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
     modifier: Modifier = Modifier
@@ -126,6 +129,10 @@ fun AdminConsoleHost(
     val articlesByCategory by newsViewModel.articlesByCategory.collectAsStateWithLifecycle()
     val isRefreshing by newsViewModel.isRefreshing.collectAsStateWithLifecycle()
     val bookmarks by newsViewModel.bookmarks.collectAsStateWithLifecycle()
+
+    val updateUiState by appUpdateViewModel.uiState.collectAsStateWithLifecycle()
+    val updateSourceUrl by appUpdateViewModel.updateSourceUrl.collectAsStateWithLifecycle()
+    val updateSummary by appUpdateViewModel.lastCheckSummary.collectAsStateWithLifecycle()
 
     var activeTab by remember { mutableStateOf(AdminTab.OVERVIEW) }
     var activeArticle by remember { mutableStateOf<NewsArticle?>(null) }
@@ -302,7 +309,8 @@ fun AdminConsoleHost(
                             cloudStatusNotice = cloudStatusNotice,
                             onReconnectCloud = adminViewModel::reconnectCloud,
                             onSyncNow = { adminViewModel.syncLocalStats(localAnalytics) },
-                            onEditMetricsClick = { showEditMetrics = true }
+                            onEditMetricsClick = { showEditMetrics = true },
+                            onOpenNewsroom = { activeTab = AdminTab.NEWSROOM }
                         )
 
                         AdminTab.NEWSROOM -> AdminNewsroomTab(
@@ -340,6 +348,19 @@ fun AdminConsoleHost(
                             onOpenGoogleSecurity = { openExternalUrl(context, GOOGLE_SECURITY_URL) },
                             onOpenGoogleRecovery = { openExternalUrl(context, GOOGLE_RECOVERY_URL) },
                             onOpenCompliance = { page -> activeCompliance = page },
+                            updateUiState = updateUiState,
+                            updateSourceUrl = updateSourceUrl,
+                            updateSummary = updateSummary,
+                            onCheckForUpdates = {
+                                if (updateUiState is AppUpdateUiState.UpdateAvailable ||
+                                    updateUiState is AppUpdateUiState.ReadyToInstall
+                                ) {
+                                    appUpdateViewModel.reopenUpdateDialog()
+                                } else {
+                                    appUpdateViewModel.checkForUpdates(isManual = true)
+                                }
+                            },
+                            onConfigureUpdateSource = appUpdateViewModel::openSourceConfigDialog,
                             onSignOut = { signOut(credentialManager, scope) }
                         )
                     }
@@ -382,7 +403,10 @@ fun AdminConsoleHost(
                 shareToWhatsApp(context, article)
             },
             onBookmarkToggle = { newsViewModel.toggleBookmark(article) },
-            onOpenOriginal = { openExternalUrl(context, article.url) }
+            onOpenOriginal = {
+                adminViewModel.recordStoryEvent(article, isShare = false)
+                openExternalUrl(context, article.url)
+            }
         )
     }
 

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -75,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.model.CompliancePage
 import com.example.data.model.DailyAnalyticsDoc
 import com.example.data.model.LocalAnalyticsSnapshot
@@ -89,6 +91,7 @@ import com.example.ui.components.ArticleRowCard
 import com.example.ui.components.CategoryChipStrip
 import com.example.ui.theme.AnalyticsMonoFont
 import com.example.ui.theme.WhatsAppGreenBright
+import com.example.ui.viewmodel.AppUpdateUiState
 
 @Composable
 fun AdminOverviewTab(
@@ -100,6 +103,7 @@ fun AdminOverviewTab(
     onReconnectCloud: () -> Unit = {},
     onSyncNow: () -> Unit,
     onEditMetricsClick: () -> Unit,
+    onOpenNewsroom: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val totalViews = maxOf(cloudDaily?.totalViews ?: 0L, localAnalytics.totalViews)
@@ -115,24 +119,31 @@ fun AdminOverviewTab(
     val mergedTopStories: List<StoryMetricLocal> = remember(cloudStories, localAnalytics.topStories) {
         val byKey = linkedMapOf<String, StoryMetricLocal>()
         for (c in cloudStories) {
-            byKey[c.storyKey] = StoryMetricLocal(
-                storyKey = c.storyKey,
+            val resolvedKey = c.storyKey.ifBlank { c.id }.trim()
+            if (resolvedKey.isBlank() || c.title.isBlank()) continue
+            byKey[resolvedKey] = StoryMetricLocal(
+                storyKey = resolvedKey,
                 title = c.title,
                 category = NewsCategory.fromRaw(c.category),
-                source = c.source,
-                views = c.views,
-                shares = c.shares
+                source = c.source.ifBlank { "QuickNews IN" },
+                views = c.views.coerceAtLeast(0L),
+                shares = c.shares.coerceAtLeast(0L)
             )
         }
         for (l in localAnalytics.topStories) {
-            val prev = byKey[l.storyKey]
-            byKey[l.storyKey] = if (prev != null) {
+            val resolvedKey = l.storyKey.trim()
+            if (resolvedKey.isBlank() || l.title.isBlank()) continue
+            val prev = byKey[resolvedKey]
+            byKey[resolvedKey] = if (prev != null) {
                 prev.copy(views = maxOf(prev.views, l.views), shares = maxOf(prev.shares, l.shares))
             } else {
                 l
             }
         }
-        byKey.values.sortedByDescending { it.views * 10L + it.shares }.take(10)
+        byKey.values
+            .filter { it.views > 0L || it.shares > 0L }
+            .sortedByDescending { it.views * 10L + it.shares }
+            .take(10)
     }
 
     val totalStoryShares = remember(mergedTopStories, localAnalytics.totalShares) {
@@ -160,9 +171,16 @@ fun AdminOverviewTab(
                         .height(48.dp)
                         .testTag("overview_sync_button")
                 ) {
-                    Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
                     Spacer(Modifier.width(6.dp))
-                    Text("Sync Cloud")
+                    Text(if (isSaving) "Syncing…" else "Sync Cloud")
                 }
                 Button(
                     onClick = onEditMetricsClick,
@@ -300,11 +318,31 @@ fun AdminOverviewTab(
         }
 
         item {
-            Text(
-                text = "Most Read / Top Clicked Stories",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Most Read / Top Clicked Stories",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (mergedTopStories.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = "${mergedTopStories.size} tracked",
+                            fontFamily = AnalyticsMonoFont,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
         }
 
         if (mergedTopStories.isEmpty()) {
@@ -315,12 +353,24 @@ fun AdminOverviewTab(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "Open or share stories from the Newsroom tab to record cloud story analytics.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "No story clicks recorded yet. Open or share any article in Newsroom to track top stories here locally and in Firestore.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = onOpenNewsroom,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("overview_browse_newsroom_button")
+                        ) {
+                            Text("Browse Newsroom")
+                        }
+                    }
                 }
             }
         } else {
@@ -615,6 +665,11 @@ fun AdminAccountTab(
     onOpenGoogleSecurity: () -> Unit,
     onOpenGoogleRecovery: () -> Unit,
     onOpenCompliance: (CompliancePage) -> Unit,
+    updateUiState: AppUpdateUiState,
+    updateSourceUrl: String,
+    updateSummary: String,
+    onCheckForUpdates: () -> Unit,
+    onConfigureUpdateSource: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -731,6 +786,106 @@ fun AdminAccountTab(
                     onCheckedChange = { onToggleTheme() },
                     modifier = Modifier.testTag("account_theme_switch")
                 )
+            }
+        }
+
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("App Updates", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                            fontFamily = AnalyticsMonoFont,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = updateSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (updateUiState is AppUpdateUiState.Error) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (updateSourceUrl.isBlank()) {
+                        "Source: Not configured yet"
+                    } else {
+                        "Source: $updateSourceUrl"
+                    },
+                    fontFamily = AnalyticsMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val isChecking = updateUiState is AppUpdateUiState.Checking
+                    val hasUpdate = updateUiState is AppUpdateUiState.UpdateAvailable ||
+                        updateUiState is AppUpdateUiState.ReadyToInstall
+                    Button(
+                        onClick = onCheckForUpdates,
+                        enabled = !isChecking,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("account_check_updates_button")
+                    ) {
+                        if (isChecking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            when {
+                                isChecking -> "Checking…"
+                                hasUpdate -> "View Update"
+                                else -> "Check for Updates"
+                            }
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onConfigureUpdateSource,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("account_configure_update_source_button")
+                    ) {
+                        Text("Source")
+                    }
+                }
             }
         }
 

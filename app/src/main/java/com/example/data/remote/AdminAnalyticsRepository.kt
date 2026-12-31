@@ -192,11 +192,28 @@ class AdminAnalyticsRepository(
                     snapshot.toObjects(
                         StoryStatDoc::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
+                    ).sortedByDescending { it.views * 10L + it.shares }
                 }
                 .catch { error ->
                     logStreamError(error, OperationType.LIST, COLLECTION_STORY_STATS, uid)
-                    throw error
+                    val fsErr = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsErr?.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION) {
+                        val fallback = db.collection(COLLECTION_STORY_STATS)
+                            .limit(20)
+                            .get(Source.DEFAULT)
+                            .await()
+                            .toObjects(
+                                StoryStatDoc::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )
+                            .sortedByDescending { it.views * 10L + it.shares }
+                            .take(10)
+                        emit(fallback)
+                    } else {
+                        throw error
+                    }
                 }
         )
     }
@@ -335,18 +352,24 @@ class AdminAnalyticsRepository(
                 lastDiagnostic = dailyOutcome.message
             }
 
-            // Sync top 10 clicked stories
+            // Sync top 10 clicked stories (use fast cache path if server already timed out/offline so UI stays responsive)
+            var serverReachable = !anyQueuedOffline
             for (story in local.topStories.take(10)) {
                 val safeKey = story.storyKey.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(64)
                 if (safeKey.isBlank()) continue
                 val storyPath = "$COLLECTION_STORY_STATS/$safeKey"
                 val storyRef = db.collection(COLLECTION_STORY_STATS).document(safeKey)
-                val storyRead = getDocumentOrCache(storyRef, storyPath)
+                val storyRead = if (serverReachable) {
+                    getDocumentOrCache(storyRef, storyPath)
+                } else {
+                    ReadResult(snapshot = readFromCacheOrNull(storyRef, storyPath), diagnosticError = lastDiagnostic)
+                }
                 val existingStory = storyRead.snapshot
                 if (storyRead.diagnosticError != null) {
                     lastDiagnostic = storyRead.diagnosticError
                     anyQueuedOffline = true
-                } else if (existingStory == null) {
+                    serverReachable = false
+                } else if (existingStory == null && !serverReachable) {
                     anyQueuedOffline = true
                 }
 
@@ -383,11 +406,12 @@ class AdminAnalyticsRepository(
                 val storyOutcome = awaitWriteWithOfflineFallback(
                     task = storyTask,
                     actionLabel = "Sync $storyPath",
-                    networkInitiallyReady = netResult.enabled && existingStory != null && storyRead.diagnosticError == null,
-                    initialDiagnostic = storyRead.diagnosticError ?: netResult.detail
+                    networkInitiallyReady = serverReachable && existingStory != null && storyRead.diagnosticError == null,
+                    initialDiagnostic = storyRead.diagnosticError ?: lastDiagnostic
                 )
                 if (storyOutcome is SyncOutcome.QueuedOffline) {
                     anyQueuedOffline = true
+                    serverReachable = false
                     lastDiagnostic = storyOutcome.message
                 }
             }
@@ -640,10 +664,10 @@ class AdminAnalyticsRepository(
 
     companion object {
         private const val TAG = "AdminAnalyticsRepo"
-        private const val ENABLE_NETWORK_TIMEOUT_MS = 6_000L
-        private const val READ_TIMEOUT_MS = 7_500L
-        private const val WRITE_ACK_TIMEOUT_MS = 9_000L
-        private const val OFFLINE_WRITE_WAIT_MS = 2_000L
+        private const val ENABLE_NETWORK_TIMEOUT_MS = 4_500L
+        private const val READ_TIMEOUT_MS = 5_000L
+        private const val WRITE_ACK_TIMEOUT_MS = 6_500L
+        private const val OFFLINE_WRITE_WAIT_MS = 900L
 
         const val ADMIN_EMAIL = "mdrajuislam900@gmail.com"
         const val COLLECTION_ADMINS = "admins"
